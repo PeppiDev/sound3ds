@@ -2088,7 +2088,7 @@ static void set_option_rect(int row, int k, float* x, float* y, float* w, float*
         *x = SET_ROW_X + SET_ROW_W - 8 - (2 - k) * (SET_LANG_W + 4) + 4;
         *y = s_set_row_y[row] + 4;
     } else {
-        float bw = (SET_ROW_W - 24 - 2 * 6) / 3.0f;
+        float bw = (SET_ROW_W - 24 - 3 * 6) / 4.0f;
         *w = bw;
         *h = SET_LID_H;
         *x = SET_ROW_X + 12 + k * (bw + 6);
@@ -2108,7 +2108,7 @@ int gfx_settings_option_at(int row, int x, int y) {
         int line = (int)((y - s_set_row_y[row]) / (s_set_row_h[row] / SET_ACCOUNT_LINES));
         return line < 0 ? 0 : (line >= SET_ACCOUNT_LINES ? SET_ACCOUNT_LINES - 1 : line);
     }
-    int n = row == SETTINGS_ROW_LANG ? 2 : (row == SETTINGS_ROW_LID ? 3 : 0);
+    int n = row == SETTINGS_ROW_LANG ? 2 : (row == SETTINGS_ROW_LID ? 4 : 0);
     for (int k = 0; k < n; k++) {
         float bx, by, bw, bh;
         set_option_rect(row, k, &bx, &by, &bw, &bh);
@@ -2172,14 +2172,15 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
     // L/R con la tapa cerrada: toque / mantener / no
     float cy = s_set_row_y[SETTINGS_ROW_LID];
     draw_text(SET_ROW_X + 12, cy + 3, 0.45f, theme->text_primary, "L/R con la tapa cerrada");
-    static const char* const lid_hint[3] = { "1 toque: pausa - 2: cambiar", "Mantén 1 s - L+R: pausa",
-                                             "Usa los audífonos" };
-    const char* hint = L(lid_hint[st->lid_keys < 0 || st->lid_keys > 2 ? 0 : st->lid_keys]);
+    static const char* const lid_hint[4] = { "1 toque: pausa - 2: cambiar", "Mantén 1 s - L+R: pausa",
+                                             "Usa los audífonos", "Como Toque + mantén: buscar" };
+    const char* hint = L(lid_hint[st->lid_keys < 0 || st->lid_keys > 3 ? 0 : st->lid_keys]);
     float hw = text_width(hint, 0.34f);
     draw_text(SET_ROW_X + SET_ROW_W - 10 - hw, cy + 5, 0.34f, theme->text_muted, hint);
     draw_option(SETTINGS_ROW_LID, 0, st->lid_keys == 0, "Toque", theme);
     draw_option(SETTINGS_ROW_LID, 1, st->lid_keys == 1, "Mantener", theme);
-    draw_option(SETTINGS_ROW_LID, 2, st->lid_keys == 2, "Desactivados", theme);
+    draw_option(SETTINGS_ROW_LID, 2, st->lid_keys == 3, "Buscar", theme);
+    draw_option(SETTINGS_ROW_LID, 3, st->lid_keys == 2, "Apagados", theme);
 
     // Conexiones: SoundCloud, el servidor propio y Bandcamp, cada una con Desconectar
     float ay = s_set_row_y[SETTINGS_ROW_ACCOUNT];

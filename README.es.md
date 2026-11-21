@@ -82,7 +82,7 @@ En la consola abre **FBI → Remote Install → Scan QR Code** y escanea el cód
 El botón del **engranaje** (en el menú, junto a la paleta, y en el reproductor, junto al de descarga) abre la configuración:
 - **Idioma**: inglés (por defecto) o español.
 - **LED RGB al reproducir**: el LED de notificación (el de StreetPass) brilla en arcoíris mientras suena música. Funciona en todos los modelos de la familia 3DS.
-- **L/R con la tapa cerrada**: **Toque** (1 toque pausa, 2 toques cambian de canción), **Mantener** (mantener L o R 1 segundo cambia de canción y L+R juntos pausa, para que no se aprieten en el bolsillo) o **Desactivados**.
+- **L/R con la tapa cerrada**: **Toque** (1 toque pausa, 2 toques cambian de canción), **Mantener** (mantener L o R 1 segundo cambia de canción y L+R juntos pausa, para que no se aprieten en el bolsillo) , **Buscar** (como Toque, y además dejar R o L apretado adelanta o retrocede a saltos de 10 segundos hasta soltarlo) o **Apagados**.
 - **Conexiones**: tu cuenta de SoundCloud, tu servidor y tu cuenta de Bandcamp, cada una con el botón **Desconectar** (borra la sesión de la SD).
 - **Recibir desde el PC**: abre la cámara para escanear el QR de Sound3DS Share (canciones o la cuenta).
 

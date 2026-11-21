@@ -1,5 +1,13 @@
 # Historial de cambios
 
+## [0.9.1] - 2026-11-21
+
+### Añadido
+- **Adelantar y retroceder con la tapa cerrada**: nuevo modo **Buscar** en Configuración → L/R con la tapa cerrada. Funciona como **Toque** (1 toque pausa, 2 cambian de canción) y además dejar **R** apretado adelanta y **L** retrocede, a saltos de 10 segundos (20 después de unos cuantos), hasta soltarlo. Entre salto y salto suena un momento para saber por dónde va la canción. No pasa del final de la canción ni funciona en las radios. El modo Toque queda como estaba. Pedido por un usuario.
+
+### Cambiado
+- En Configuración, la opción **Desactivados** de L/R con la tapa cerrada ahora se llama **Apagados**, para que quepan las cuatro.
+
 ## [0.9.0] - 2026-11-15
 
 ### Añadido

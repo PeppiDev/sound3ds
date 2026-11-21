@@ -12,7 +12,8 @@ typedef enum { REPEAT_OFF = 0, REPEAT_ALL, REPEAT_ONE } RepeatMode;
 
 // L/R con la tapa cerrada: toque (como siempre), mantener ~1 s (a prueba de
 // bolsillo) o desactivados
-typedef enum { LID_KEYS_TAP = 0, LID_KEYS_HOLD, LID_KEYS_OFF } LidKeys;
+// LID_KEYS_SEEK va al final para no cambiar el significado de los settings.ini ya guardados
+typedef enum { LID_KEYS_TAP = 0, LID_KEYS_HOLD, LID_KEYS_OFF, LID_KEYS_SEEK } LidKeys;
 
 typedef struct {
     Lang lang;

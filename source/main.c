@@ -58,6 +58,10 @@ static bool s_show_game = false;
 #define DOUBLE_TAP_MS 400
 // Modo "Mantener": hay que dejar L o R apretado este tiempo (un roce en el bolsillo no cuenta)
 #define LID_HOLD_MS 800
+// Modo Buscar con la tapa cerrada: dejar L o R apretado retrocede o adelanta a saltos
+#define LID_SEEK_HOLD_MS 600   // cuánto hay que mantener para que empiece
+#define LID_SEEK_STEP_MS 650   // lo que suena entre un salto y el siguiente
+#define LID_SEEK_SLOW_MS 2500  // si el audio no vuelve (pausa, red lenta), saltar igual
 static bool s_ptmu_ok = false;
 // Pantalla de configuración (idioma y LED RGB) abierta sobre la pantalla de abajo
 static bool s_settings_open = false;
@@ -945,6 +949,21 @@ static void seek_to(float ratio) {
     }
 }
 
+// Un salto de la búsqueda con la tapa cerrada: 10 s los primeros, 20 s después.
+// No pasa del final (no cambia de canción) y las radios no se pueden adelantar.
+static void lid_seek_step(int dir, int steps) {
+    uint32_t dur = s_playback.duration_ms;
+    if (s_playing_src == SRC_NONE || dur < 10000) return;
+    int64_t pos = (int64_t)s_seek_base_ms + audio_get_position_ms();
+    int64_t last = (int64_t)dur - 5000;
+    if (dir > 0 && pos >= last) return;
+    int64_t target = pos + dir * (steps < 6 ? 10000 : 20000);
+    if (target < 0) target = 0;
+    if (target > last) target = last;
+    dlog("reposo: salto a %ld s", (long)(target / 1000));
+    seek_to((float)target / (float)dur);
+}
+
 static void move_cursor(SearchViewModel* v, int step) {
     // Recorre la lista; al pasar el borde de la página cambia de página
     if (v->total_results <= 0) return;
@@ -1472,9 +1491,12 @@ static void handle_settings_event(const UIEvent* ev) {
                 settings_save();
                 set_status(g_settings.led_rgb ? "LED RGB activado" : "LED RGB desactivado");
             } else if (row == SETTINGS_ROW_LID) {
-                int v = g_settings.lid_keys;
-                v = ev->option > 0 ? ev->option - 1 : (ev->option < 0 ? (v + 2) % 3 : (v + 1) % 3);
-                g_settings.lid_keys = (LidKeys)v;
+                // En pantalla van Toque, Mantener, Buscar y Apagados
+                static const LidKeys order[4] = { LID_KEYS_TAP, LID_KEYS_HOLD, LID_KEYS_SEEK, LID_KEYS_OFF };
+                int k = 0;
+                for (int i = 0; i < 4; i++) if (order[i] == g_settings.lid_keys) k = i;
+                k = ev->option > 0 ? ev->option - 1 : (ev->option < 0 ? (k + 3) % 4 : (k + 1) % 4);
+                g_settings.lid_keys = order[k < 0 || k > 3 ? 0 : k];
                 settings_save();
             } else if (row == SETTINGS_ROW_ACCOUNT) {
                 // Tres líneas: SoundCloud, servidor y Bandcamp (con A, la primera conectada)
@@ -2706,6 +2728,10 @@ int main(int argc, char* argv[]) {
     bool cpad_held = false;
     bool game_was_visible = false;
     u32 tap_key = 0;
+    u32 seek_key = 0;      // gatillo que sigue apretado desde su toque
+    u64 seek_at = 0, seek_step_at = 0;
+    bool seeking = false;
+    int seek_steps = 0;
     u32 hold_keys = 0;
     u64 hold_at = 0;
     bool hold_done = false;
@@ -2726,6 +2752,8 @@ int main(int argc, char* argv[]) {
             if (!closed) last_input = osGetTime();
             lid_changed_at = osGetTime();
             tap_key = 0;
+            seek_key = 0;
+            seeking = false;
         }
 
         // Salida de audio: con la tapa cerrada el códec silencia los parlantes; se
@@ -2752,21 +2780,44 @@ int main(int argc, char* argv[]) {
             if (kDown || kUp) dlog("reposo teclas down=%08lX up=%08lX held=%08lX",
                                    (unsigned long)kDown, (unsigned long)kUp, (unsigned long)kHeld);
             if (kDown & KEY_A) toggle_play_pause();
-            if (g_settings.lid_keys == LID_KEYS_TAP) {
+            if (g_settings.lid_keys == LID_KEYS_TAP || g_settings.lid_keys == LID_KEYS_SEEK) {
                 u32 tap = kDown & (KEY_L | KEY_R);
                 if (tap == (KEY_L | KEY_R)) tap = KEY_R; // ambos en el mismo cuadro: uno solo
                 if (tap) {
+                    seek_key = tap;
+                    seek_at = now_ms;
+                    seeking = false;
                     if (tap_key == tap && now_ms - tap_at <= DOUBLE_TAP_MS) {
                         play_relative(tap == KEY_L ? -1 : 1);
                         tap_key = 0;
+                        seek_key = 0; // el segundo toque ya cambió de canción
                     } else {
                         if (tap_key) toggle_play_pause(); // toque previo del otro gatillo
                         tap_key = tap;
                         tap_at = now_ms;
                     }
-                } else if (tap_key && now_ms - tap_at > DOUBLE_TAP_MS) {
+                } else if (tap_key && now_ms - tap_at > DOUBLE_TAP_MS &&
+                           (g_settings.lid_keys != LID_KEYS_SEEK || !(kHeld & tap_key))) {
                     toggle_play_pause();
                     tap_key = 0;
+                }
+                // Modo Buscar, mantener apretado: L retrocede y R adelanta, a saltos, hasta soltar.
+                // Entre salto y salto suena un momento, para saber por dónde va.
+                if (g_settings.lid_keys == LID_KEYS_SEEK && seek_key && (kHeld & seek_key)) {
+                    if (!seeking && now_ms - seek_at >= LID_SEEK_HOLD_MS) {
+                        seeking = true;
+                        seek_steps = 0;
+                        seek_step_at = 0;
+                        tap_key = 0; // no era un toque: no pausar al soltar
+                    }
+                    u64 since = now_ms - seek_step_at;
+                    if (seeking && since >= LID_SEEK_STEP_MS && (!s_waiting_audio || since >= LID_SEEK_SLOW_MS)) {
+                        lid_seek_step(seek_key == KEY_L ? -1 : 1, seek_steps++);
+                        seek_step_at = osGetTime();
+                    }
+                } else {
+                    seek_key = 0;
+                    seeking = false;
                 }
             } else if (g_settings.lid_keys == LID_KEYS_HOLD) {
                 // Mantener: L anterior, R siguiente, L+R juntos pausa. Un roce no hace nada.

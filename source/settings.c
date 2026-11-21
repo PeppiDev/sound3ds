@@ -23,7 +23,7 @@ void settings_load(void) {
             if (sscanf(line, "led_rgb=%d", &v) == 1) g_settings.led_rgb = v != 0;
             if (sscanf(line, "repeat=%d", &v) == 1 && v >= REPEAT_OFF && v <= REPEAT_ONE) g_settings.repeat = v;
             if (sscanf(line, "shuffle=%d", &v) == 1) g_settings.shuffle = v != 0;
-            if (sscanf(line, "lid_keys=%d", &v) == 1 && v >= LID_KEYS_TAP && v <= LID_KEYS_OFF) g_settings.lid_keys = v;
+            if (sscanf(line, "lid_keys=%d", &v) == 1 && v >= LID_KEYS_TAP && v <= LID_KEYS_SEEK) g_settings.lid_keys = v;
             if (sscanf(line, "theme=%d", &v) == 1) theme_set((ThemeId)v);
         }
         fclose(f);

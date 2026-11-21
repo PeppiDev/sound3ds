@@ -82,7 +82,7 @@ On your console, open **FBI → Remote Install → Scan QR Code** and scan the c
 The **gear** button (in the menu next to the palette, and in the player next to the download button) opens the settings:
 - **Language**: English (default) or Spanish.
 - **RGB LED while playing**: the notification LED (the StreetPass one) glows in rainbow colors while music is playing. Works on every model of the 3DS family.
-- **L/R with the lid closed**: **Tap** (1 tap pauses, 2 taps change track), **Hold** (hold L or R for 1 second to change track, L+R together to pause, so they don't get pressed in your pocket) or **Off**.
+- **L/R with the lid closed**: **Tap** (1 tap pauses, 2 taps change track), **Hold** (hold L or R for 1 second to change track, L+R together to pause, so they don't get pressed in your pocket), **Seek** (like Tap, plus holding R or L seeks forward or back in 10-second jumps until you let go) or **Off**.
 - **Connections**: your SoundCloud account, your server and your Bandcamp account, each with a **Disconnect** button (deletes the session from the SD card).
 - **Receive from PC**: opens the camera to scan a Sound3DS Share QR code (songs or your account).
 
