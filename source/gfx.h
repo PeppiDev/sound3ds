@@ -222,7 +222,17 @@ typedef struct {
 } DialogViewModel;
 
 // Pantalla de configuración (abajo)
-#define SETTINGS_ROWS 5   // idioma, LED, L/R con tapa cerrada, cuenta, recibir desde el PC (cerrar: la X o B)
+// Dos páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
+// cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir.
+#define SETTINGS_ROWS 6
+#define SETTINGS_PAGES 2
+#define SETTINGS_ROW_SLEEP 5
+#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
+#define SETTINGS_PAGE_FIRST(page) ((page) == 1 ? SETTINGS_ROW_SLEEP : 0)
+#define SETTINGS_PAGE_LAST(page) ((page) == 1 ? SETTINGS_ROWS - 1 : SETTINGS_ROW_SLEEP - 1)
+// Temporizador para dormir: opciones en pantalla
+#define SLEEP_OPTS 6      // no, 15, 30, 60, 90 min, al terminar la canción
+#define SLEEP_OPT_END 5
 #define SETTINGS_ROW_LANG 0
 #define SETTINGS_ROW_LED 1
 #define SETTINGS_ROW_LID 2
@@ -259,6 +269,8 @@ typedef struct {
     char server[96];     // servidor propio conectado ("usuario @ host"; vacío si no hay)
     char bandcamp[64];   // cuenta de Bandcamp conectada (vacío si no hay)
     int lid_keys;        // L/R con la tapa cerrada (LidKeys)
+    int sleep_opt;       // temporizador para dormir (0 = no ... SLEEP_OPT_END)
+    int sleep_left_s;    // segundos que le quedan (si corre por tiempo)
 } SettingsViewModel;
 
 // Inicializa subsistemas gráficos de 3DS y buffers de texto
@@ -317,6 +329,8 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 // Pantalla de abajo con la configuración (idioma y LED RGB)
 void gfx_render_settings_bottom(const SettingsViewModel* s, bool touch_down, int touch_x, int touch_y);
+// Pestaña de la cabecera bajo el toque (-1 si ninguna)
+int gfx_settings_tab_at(int x, int y);
 
 // Fila de la configuración bajo el punto tocado (-1 si ninguna)
 int gfx_settings_row_at(int x, int y);

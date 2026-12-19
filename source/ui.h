@@ -27,6 +27,7 @@ typedef enum {
     UI_ACTION_OPEN_SETTINGS,  // botón del engranaje
     UI_ACTION_SETTINGS_TOGGLE, // configuración: cambiar la fila track_index (o la enfocada si es -1)
     UI_ACTION_SETTINGS_CLOSE,
+    UI_ACTION_SETTINGS_PAGE,   // configuración: cambiar de página (option: página+1; 0 = siguiente, -1 = anterior)
     UI_ACTION_OPEN_THEMES,  // botón de la paleta: abrir el selector de temas
     UI_ACTION_THEME_PICK,   // selector: aplicar el tema track_index (o el enfocado si es -1)
     UI_ACTION_THEMES_CLOSE,

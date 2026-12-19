@@ -827,6 +827,51 @@ static void note_step(int step, bool at_end, int cur, int pos) {
         shuffle_note(pos);
 }
 
+// ---------------------------------------------------------------------------
+// Temporizador para dormir: pausa la música al cumplirse el tiempo (con un fundido al
+// final) o cuando termina la canción. No se guarda: vale para esta sesión.
+// ---------------------------------------------------------------------------
+#define SLEEP_FADE_MS 20000
+static int s_sleep_opt = 0;          // 0 = no, 1..4 = 15/30/60/90 min, SLEEP_OPT_END = fin de la canción
+static u64 s_sleep_deadline = 0;     // osGetTime() en que se cumple (por tiempo)
+static const int s_sleep_minutes[SLEEP_OPTS] = { 0, 15, 30, 60, 90, 0 };
+
+static void sleep_set(int opt) {
+    if (opt < 0 || opt >= SLEEP_OPTS) opt = 0;
+    s_sleep_opt = opt;
+    s_sleep_deadline = s_sleep_minutes[opt] ? osGetTime() + (u64)s_sleep_minutes[opt] * 60000 : 0;
+    audio_set_volume(1.0f);   // por si se cambió en pleno fundido
+    dlog("dormir: opcion %d", opt);
+}
+
+static int sleep_left_s(void) {
+    u64 now = osGetTime();
+    return s_sleep_deadline > now ? (int)((s_sleep_deadline - now + 999) / 1000) : 0;
+}
+
+// Se cumplió: pausa y deja todo listo para seguir con Play
+static void sleep_fire(void) {
+    audio_pause();
+    audio_set_volume(1.0f);
+    s_playback.is_playing = false;
+    s_waiting_audio = false;
+    s_sleep_opt = 0;
+    s_sleep_deadline = 0;
+    set_status("Temporizador: música en pausa");
+    dlog("dormir: cumplido");
+}
+
+// Llamar en cada cuadro
+static void sleep_tick(void) {
+    if (!s_sleep_deadline) return;
+    u64 now = osGetTime();
+    if (now >= s_sleep_deadline) {
+        sleep_fire();
+    } else if (s_sleep_deadline - now < SLEEP_FADE_MS) {
+        audio_set_volume((float)(s_sleep_deadline - now) / SLEEP_FADE_MS);
+    }
+}
+
 static void play_step(int step, bool at_end) {
     TrackSource src = s_playing_src != SRC_NONE ? s_playing_src : source_of_mode(s_mode);
     int n = list_count(src);
@@ -834,11 +879,14 @@ static void play_step(int step, bool at_end) {
     int cur = list_current(src);
     int pos = step_target(n, cur, step, at_end);
     if (pos < 0) {
+        if (at_end && s_sleep_opt == SLEEP_OPT_END) sleep_set(0);
         stop_at_end();
         return;
     }
     note_step(step, at_end, cur, pos);
     play_at(src, pos);
+    // Dormir al terminar la canción: la siguiente queda cargada y en pausa
+    if (at_end && s_sleep_opt == SLEEP_OPT_END) sleep_fire();
 }
 
 // Gapless en Local: el lector terminó el archivo y pide el siguiente. Se elige ya (con
@@ -846,6 +894,11 @@ static void play_step(int step, bool at_end) {
 static void gapless_answer(void) {
     if (!local_wants_next()) return;
     if (s_gapless_pos >= 0) return; // el anterior encadenado aún no se oye: esperar
+    if (s_sleep_opt == SLEEP_OPT_END) {
+        // Dormir al terminar la canción: no encadenar, para poder pausar en el corte
+        local_decline_next();
+        return;
+    }
     int pos = -1;
     if (s_playing_src == SRC_LOCAL && s_radio_k < 0 && s_local_playing >= 0 && s_local_queue_n > 0)
         pos = step_target(s_local_queue_n, s_local_queue_pos, 1, true);
@@ -874,6 +927,8 @@ static void gapless_heard(void) {
     show_local_track(pos);
     s_playback.elapsed_ms = 0;
     dlog("gapless: suena pos=%d", pos);
+    // Dormir al terminar la canción, con la siguiente ya encadenada: pausar en el corte
+    if (s_sleep_opt == SLEEP_OPT_END) sleep_fire();
 }
 
 static void play_relative(int step) {
@@ -1476,8 +1531,24 @@ static void handle_themes_event(const UIEvent* ev) {
 static void handle_settings_event(const UIEvent* ev) {
     SettingsViewModel* vm = &s_settings_vm;
     switch (ev->type) {
-        case UI_ACTION_CURSOR_UP:   vm->cursor = (vm->cursor + SETTINGS_ROWS - 1) % SETTINGS_ROWS; break;
-        case UI_ACTION_CURSOR_DOWN: vm->cursor = (vm->cursor + 1) % SETTINGS_ROWS; break;
+        // Arriba/abajo recorren la página; las páginas se cambian con las pestañas o L/R
+        case UI_ACTION_CURSOR_UP: {
+            int pg = SETTINGS_PAGE_OF(vm->cursor);
+            vm->cursor = vm->cursor > SETTINGS_PAGE_FIRST(pg) ? vm->cursor - 1 : SETTINGS_PAGE_LAST(pg);
+            break;
+        }
+        case UI_ACTION_CURSOR_DOWN: {
+            int pg = SETTINGS_PAGE_OF(vm->cursor);
+            vm->cursor = vm->cursor < SETTINGS_PAGE_LAST(pg) ? vm->cursor + 1 : SETTINGS_PAGE_FIRST(pg);
+            break;
+        }
+        case UI_ACTION_SETTINGS_PAGE: {
+            int pg = SETTINGS_PAGE_OF(vm->cursor);
+            int np = ev->option > 0 ? ev->option - 1
+                   : (pg + (ev->option < 0 ? SETTINGS_PAGES - 1 : 1)) % SETTINGS_PAGES;
+            if (np != pg && np >= 0 && np < SETTINGS_PAGES) vm->cursor = SETTINGS_PAGE_FIRST(np);
+            break;
+        }
         case UI_ACTION_SETTINGS_CLOSE: s_settings_open = false; break;
         case UI_ACTION_SETTINGS_TOGGLE: {
             int row = ev->track_index >= 0 ? ev->track_index : vm->cursor;
@@ -1500,6 +1571,10 @@ static void handle_settings_event(const UIEvent* ev) {
                 k = ev->option > 0 ? ev->option - 1 : (ev->option < 0 ? (k + 3) % 4 : (k + 1) % 4);
                 g_settings.lid_keys = order[k < 0 || k > 3 ? 0 : k];
                 settings_save();
+            } else if (row == SETTINGS_ROW_SLEEP) {
+                int k = ev->option > 0 ? ev->option - 1
+                      : (s_sleep_opt + (ev->option < 0 ? SLEEP_OPTS - 1 : 1)) % SLEEP_OPTS;
+                sleep_set(k);
             } else if (row == SETTINGS_ROW_ACCOUNT) {
                 // Tres líneas: SoundCloud, servidor y Bandcamp (con A, la primera conectada)
                 int line = ev->option > 0 ? ev->option - 1
@@ -2370,6 +2445,54 @@ static void autotest_step(void) {
         }
         return;
     }
+    // "sleep": temporizador para dormir. Por tiempo (acortado a 8 s, se oye el fundido) y
+    // al terminar la canción (la siguiente queda en pausa)
+    if (strcmp(query, "sleep") == 0) {
+        if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 1) {
+            if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
+            enter_mode(MODE_LOCAL);
+            int al = library_album_of_track(0);
+            for (int i = 0; i < s_vis_count; i++)
+                if (s_vis_albums[i] == al) s_cf_index = i;
+            s_cf_pos = (float)s_cf_index;
+            local_fill_album_view();
+            play_track(SRC_LOCAL, 0);
+            s_settings_open = true;
+            s_settings_vm.cursor = 0;
+            UIEvent pg = { .type = UI_ACTION_SETTINGS_PAGE, .track_index = -1 };
+            handle_settings_event(&pg);
+            UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_SLEEP, .option = 2 };
+            handle_settings_event(&ev);
+            dlog("autotest sleep: fila=%d opcion=%d quedan=%d s", s_settings_vm.cursor, s_sleep_opt, sleep_left_s());
+            t_stage = now;
+            stage = 2;
+        } else if (stage == 2 && now - t_stage > 5000) {
+            s_sleep_deadline = now + 8000;
+            t_stage = now;
+            stage = 3;
+        } else if (stage == 3 && now - t_stage > 9000) {
+            dlog("autotest sleep: por tiempo -> sonando=%d opcion=%d pos=%d", (int)audio_is_playing(), s_sleep_opt,
+                 s_local_queue_pos);
+            toggle_play_pause();
+            UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_SLEEP, .option = SLEEP_OPT_END + 1 };
+            handle_settings_event(&ev);
+            dlog("autotest sleep: reanudado=%d opcion=%d", (int)audio_is_playing(), s_sleep_opt);
+            t_stage = now;
+            stage = 4;
+        } else if (stage == 4 && now - t_stage > 14000) {
+            dlog("autotest sleep: fin de cancion -> sonando=%d opcion=%d pos=%d", (int)audio_is_playing(), s_sleep_opt,
+                 s_local_queue_pos);
+            s_settings_open = false;
+            toggle_play_pause();
+            t_stage = now;
+            stage = 5;
+        } else if (stage == 5 && now - t_stage > 3000) {
+            dlog("autotest sleep: play de nuevo -> sonando=%d pos=%d ms=%lu", (int)audio_is_playing(), s_local_queue_pos,
+                 (unsigned long)s_playback.elapsed_ms);
+            stage = 99;
+        }
+        return;
+    }
     // "plist": playlist propia "Prueba" con dos canciones; se reproduce y se abre su menú
     if (strcmp(query, "plist") == 0) {
         if (stage == 1 && now - t0 > 3000 && s_local_scanned) {
@@ -2984,6 +3107,7 @@ int main(int argc, char* argv[]) {
             char acc_msg[96];
             if (account_take_message(acc_msg, sizeof(acc_msg))) set_status(acc_msg);
         }
+        sleep_tick();
         {
             static u64 last_scan_ms = 0;
             u64 t = osGetTime();
@@ -3175,6 +3299,8 @@ int main(int argc, char* argv[]) {
         s_settings_vm.lang_en = g_settings.lang == LANG_EN;
         s_settings_vm.led_rgb = g_settings.led_rgb;
         s_settings_vm.lid_keys = g_settings.lid_keys;
+        s_settings_vm.sleep_opt = s_sleep_opt;
+        s_settings_vm.sleep_left_s = sleep_left_s();
         subsonic_label(s_menu.server, sizeof(s_menu.server));
         snprintf(s_settings_vm.server, sizeof(s_settings_vm.server), "%s", s_menu.server);
         bandcamp_label(s_settings_vm.bandcamp, sizeof(s_settings_vm.bandcamp));

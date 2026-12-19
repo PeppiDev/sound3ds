@@ -2072,8 +2072,20 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 40 };
+static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
+// Pestañas de la cabecera, entre el título y la X
+static const float s_set_tab_x[SETTINGS_PAGES] = { 140, 196 };
+static const float s_set_tab_w[SETTINGS_PAGES] = { 52, 80 };
+#define SET_TAB_Y 7
+#define SET_TAB_H 20
+
+int gfx_settings_tab_at(int x, int y) {
+    for (int i = 0; i < SETTINGS_PAGES; i++)
+        if (x >= s_set_tab_x[i] - 2 && x <= s_set_tab_x[i] + s_set_tab_w[i] + 2 && y <= SET_TAB_Y + SET_TAB_H + 4) return i;
+    return -1;
+}
 #define SET_ACCOUNT_LINES 3
 #define SET_DISCONNECT_W 96
 // Opciones lado a lado: idioma (2, a la derecha de la fila) y L/R (3, bajo el título)
@@ -2087,6 +2099,12 @@ static void set_option_rect(int row, int k, float* x, float* y, float* w, float*
         *h = 20;
         *x = SET_ROW_X + SET_ROW_W - 8 - (2 - k) * (SET_LANG_W + 4) + 4;
         *y = s_set_row_y[row] + 4;
+    } else if (row == SETTINGS_ROW_SLEEP) {
+        float bw = (SET_ROW_W - 24 - (SLEEP_OPTS - 1) * 4) / (float)SLEEP_OPTS;
+        *w = bw;
+        *h = SET_LID_H;
+        *x = SET_ROW_X + 12 + k * (bw + 4);
+        *y = s_set_row_y[row] + SET_LID_Y_OFF;
     } else {
         float bw = (SET_ROW_W - 24 - 3 * 6) / 4.0f;
         *w = bw;
@@ -2097,7 +2115,7 @@ static void set_option_rect(int row, int k, float* x, float* y, float* w, float*
 }
 
 int gfx_settings_row_at(int x, int y) {
-    for (int i = 0; i < SETTINGS_ROWS; i++)
+    for (int i = SETTINGS_PAGE_FIRST(s_set_page); i <= SETTINGS_PAGE_LAST(s_set_page); i++)
         if (x >= SET_ROW_X && x <= SET_ROW_X + SET_ROW_W && y >= s_set_row_y[i] && y <= s_set_row_y[i] + s_set_row_h[i])
             return i;
     return -1;
@@ -2108,7 +2126,7 @@ int gfx_settings_option_at(int row, int x, int y) {
         int line = (int)((y - s_set_row_y[row]) / (s_set_row_h[row] / SET_ACCOUNT_LINES));
         return line < 0 ? 0 : (line >= SET_ACCOUNT_LINES ? SET_ACCOUNT_LINES - 1 : line);
     }
-    int n = row == SETTINGS_ROW_LANG ? 2 : (row == SETTINGS_ROW_LID ? 4 : 0);
+    int n = row == SETTINGS_ROW_LANG ? 2 : row == SETTINGS_ROW_LID ? 4 : row == SETTINGS_ROW_SLEEP ? SLEEP_OPTS : 0;
     for (int k = 0; k < n; k++) {
         float bx, by, bw, bh;
         set_option_rect(row, k, &bx, &by, &bw, &bh);
@@ -2147,12 +2165,40 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
     C2D_DrawLine(xc - 5, 12, theme->control_icon, xc + 5, 22, theme->control_icon, 2.2f, 0.6f);
     C2D_DrawLine(xc - 5, 22, theme->control_icon, xc + 5, 12, theme->control_icon, 2.2f, 0.6f);
 
+    // Pestañas (también con L/R)
+    s_set_page = SETTINGS_PAGE_OF(st->cursor);
+    static const char* const tabs[SETTINGS_PAGES] = { "General", "Reproducción" };
+    for (int i = 0; i < SETTINGS_PAGES; i++) {
+        bool on = i == s_set_page;
+        fill_round_rect(s_set_tab_x[i], SET_TAB_Y, s_set_tab_w[i], SET_TAB_H, 8, 0.55f,
+                        on ? theme->accent : theme->control_btn_bg);
+        draw_text_centered_z(s_set_tab_x[i] + s_set_tab_w[i] / 2, SET_TAB_Y + 4, 0.6f, 0.38f,
+                             on ? C2D_Color32(255, 255, 255, 255) : theme->text_secondary, tabs[i]);
+    }
+
     int pressed = touch_down ? gfx_settings_row_at(touch_x, touch_y) : -1;
-    for (int i = 0; i < SETTINGS_ROWS; i++) {
+    for (int i = SETTINGS_PAGE_FIRST(s_set_page); i <= SETTINGS_PAGE_LAST(s_set_page); i++) {
         float y = s_set_row_y[i], h = s_set_row_h[i];
         bool focused = st->cursor == i;
         if (focused) fill_round_rect(SET_ROW_X - 2, y - 2, SET_ROW_W + 4, h + 4, 9, 0.48f, theme->accent);
         fill_round_rect(SET_ROW_X, y, SET_ROW_W, h, 7, 0.5f, pressed == i ? theme->control_btn_bg : theme->panel_bg);
+    }
+
+    if (s_set_page == 1) {
+        // Temporizador para dormir: se apaga solo al cumplirse (no se guarda entre sesiones)
+        float sy = s_set_row_y[SETTINGS_ROW_SLEEP];
+        draw_text(SET_ROW_X + 12, sy + 3, 0.45f, theme->text_primary, "Temporizador para dormir");
+        char left[48];
+        if (st->sleep_opt == SLEEP_OPT_END) snprintf(left, sizeof(left), "%s", L("Al terminar la canción"));
+        else if (st->sleep_opt > 0) snprintf(left, sizeof(left), L("Quedan %d:%02d"), st->sleep_left_s / 60, st->sleep_left_s % 60);
+        else snprintf(left, sizeof(left), "%s", L("Pausa la música sola"));
+        float lw = text_width(left, 0.34f);
+        draw_text(SET_ROW_X + SET_ROW_W - 10 - lw, sy + 5, 0.34f, st->sleep_opt ? theme->accent : theme->text_muted, left);
+        static const char* const sleep_lbl[SLEEP_OPTS] = { "No", "15 min", "30 min", "60 min", "90 min", "Fin" };
+        for (int k = 0; k < SLEEP_OPTS; k++) draw_option(SETTINGS_ROW_SLEEP, k, st->sleep_opt == k, sleep_lbl[k], theme);
+        draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
+                           "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
+        return;
     }
 
     // Idioma: dos opciones a la derecha
@@ -2215,7 +2261,7 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
     icon_chevron(SET_ROW_X + SET_ROW_W - 14, ry + 12, 11, true, theme->text_muted);
 
     draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
-                       "Toca una opción o usa la cruceta y A - B: volver");
+                       "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
 }
 
 // ---------------------------------------------------------------------------

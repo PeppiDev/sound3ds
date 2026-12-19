@@ -379,6 +379,11 @@ bool ui_update_settings(u32 kDown, touchPosition touch, UIEvent* out_event) {
     memset(out_event, 0, sizeof(UIEvent));
     out_event->track_index = -1;
     if (kDown & (KEY_B | KEY_START)) { out_event->type = UI_ACTION_SETTINGS_CLOSE; return true; }
+    if (kDown & (KEY_L | KEY_R)) {
+        out_event->type = UI_ACTION_SETTINGS_PAGE;
+        out_event->option = (kDown & KEY_L) ? -1 : 0;
+        return true;
+    }
     if (kDown & KEY_DUP)   { out_event->type = UI_ACTION_CURSOR_UP; return true; }
     if (kDown & KEY_DDOWN) { out_event->type = UI_ACTION_CURSOR_DOWN; return true; }
     if (kDown & (KEY_A | KEY_DLEFT | KEY_DRIGHT)) {
@@ -389,6 +394,12 @@ bool ui_update_settings(u32 kDown, touchPosition touch, UIEvent* out_event) {
     if (kDown & KEY_TOUCH) {
         if (touch.px >= SETTINGS_CLOSE_X && touch.px <= SETTINGS_CLOSE_X + SETTINGS_CLOSE_W && touch.py <= 31) {
             out_event->type = UI_ACTION_SETTINGS_CLOSE;
+            return true;
+        }
+        int tab = gfx_settings_tab_at(touch.px, touch.py);
+        if (tab >= 0) {
+            out_event->type = UI_ACTION_SETTINGS_PAGE;
+            out_event->option = tab + 1;
             return true;
         }
         int row = gfx_settings_row_at(touch.px, touch.py);

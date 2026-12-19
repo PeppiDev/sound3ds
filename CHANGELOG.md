@@ -3,10 +3,12 @@
 ## [1.0.0] - en desarrollo
 
 ### Añadido
+- **Temporizador para dormir**: en Configuración → **Reproducción** se elige 15, 30, 60 o 90 minutos, o **Fin** (al terminar la canción). Al cumplirse, la música queda en pausa; por tiempo, el volumen baja de a poco en los últimos 20 segundos. Funciona con la tapa cerrada y en todos los modos. No se guarda: vale hasta que se cumple o se cierra la app.
 - **Borrar canciones desde la consola**: en Local, el menú de **(Y)** (o el botón **lista +**) trae **Borrar la canción de la SD**. Pide confirmación, borra el archivo y lo saca de Favoritos y de tus playlists; si era la que sonaba, la música se detiene. Antes solo se podía borrar con FBI, ftpd o el PC. Pedido por un usuario.
 - **Adelantar y retroceder con la tapa cerrada**: nuevo modo **Buscar** en Configuración → L/R con la tapa cerrada. Funciona como **Toque** (1 toque pausa, 2 cambian de canción) y además dejar **R** apretado adelanta y **L** retrocede, a saltos de 10 segundos (20 después de unos cuantos), hasta soltarlo. Entre salto y salto suena un momento para saber por dónde va la canción. No pasa del final de la canción ni funciona en las radios. El modo Toque queda como estaba. Pedido por un usuario.
 
 ### Cambiado
+- **Configuración ahora tiene dos pestañas**, **General** y **Reproducción**. Se cambia tocándolas o con **L/R**.
 - En Configuración, la opción **Desactivados** de L/R con la tapa cerrada ahora se llama **Apagados**, para que quepan las cuatro.
 
 ## [0.9.0] - 2026-11-15
