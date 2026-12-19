@@ -2072,8 +2072,8 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 40 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 76 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 40, 40 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
 static const float s_set_tab_x[SETTINGS_PAGES] = { 140, 196 };
@@ -2196,6 +2196,19 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         draw_text(SET_ROW_X + SET_ROW_W - 10 - lw, sy + 5, 0.34f, st->sleep_opt ? theme->accent : theme->text_muted, left);
         static const char* const sleep_lbl[SLEEP_OPTS] = { "No", "15 min", "30 min", "60 min", "90 min", "Fin" };
         for (int k = 0; k < SLEEP_OPTS; k++) draw_option(SETTINGS_ROW_SLEEP, k, st->sleep_opt == k, sleep_lbl[k], theme);
+
+        // Segundo plano: lanza el módulo que sigue tocando sobre otros juegos
+        float by = s_set_row_y[SETTINGS_ROW_BG];
+        draw_text(SET_ROW_X + 12, by + 3, 0.45f, st->bg_available ? theme->text_primary : theme->text_muted,
+                  "Segundo plano (experimental)");
+        const char* state = !st->bg_available ? "No incluido" : st->bg_running ? "Activo" : "Iniciar";
+        float sw = text_width(L(state), 0.40f) + 18;
+        fill_round_rect(SET_ROW_X + SET_ROW_W - 10 - sw, by + 3, sw, 16, 6, 0.55f,
+                        st->bg_running ? theme->accent : theme->control_btn_bg);
+        draw_text_centered_z(SET_ROW_X + SET_ROW_W - 10 - sw / 2, by + 4, 0.6f, 0.40f,
+                             st->bg_running ? C2D_Color32(255, 255, 255, 255) : theme->text_secondary, state);
+        draw_text_fit(SET_ROW_X + 12, by + 23, 0.34f, theme->text_muted,
+                      "SELECT + A: pausa - X: siguiente - Y: anterior - B: salir", SET_ROW_W - 24);
         draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
                            "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
         return;

@@ -11,3 +11,9 @@ scratch/
 *.3dsx
 *.smdh
 *.cia
+
+# Módulo de segundo plano: se genera con scripts/build_bg.sh
+data/s3dsbg_cxi.bin
+data/bgtest*_wav.bin
+*.cxi
+*.map

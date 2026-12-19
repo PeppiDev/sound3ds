@@ -1,0 +1,378 @@
+// Sound3DS BG: módulo de sistema que sigue tocando música mientras corre otro juego o
+// el menú HOME. Prueba de concepto.
+//
+// Luma3DS lo carga desde sdmc:/luma/sysmodules/000401300053D502.cxi cuando Sound3DS lo
+// lanza por pm:app. No decodifica nada: lee WAV (PCM de 16 bits, mono o estéreo) de
+// sdmc:/3ds/sound3ds/bg/ y se lo entrega a CSND, que mezcla por hardware encima del
+// audio del juego (el juego usa el DSP). Controles: SELECT + A pausa, X siguiente,
+// Y anterior, B salir. Deja un registro en sdmc:/3ds/sound3ds/bg.log.
+
+#include <3ds.h>
+#include <dirent.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define BG_DIR      "sdmc:/3ds/sound3ds/bg"
+#define BG_LOG      "sdmc:/3ds/sound3ds/bg.log"
+#define BG_SERVICE  "s3ds:bg"
+
+#define HEAP_SIZE     0x40000          // newlib (stdio, listas): 256 KB
+#define RING_FRAMES   65536            // ~2 s a 32 kHz por canal
+#define GUARD_FRAMES  1024             // margen detrás del cursor de reproducción
+#define CHUNK_FRAMES  4096
+#define MAX_TRACKS    64
+#define TICK_MS       20
+#define GAP_RESYNC_MS 700              // sin correr tanto tiempo (o tras dormir): resincronizar
+
+// --- Arranque sin lo que no hay en un módulo (APT, GSP...) -------------------
+
+extern char* fake_heap_start;
+extern char* fake_heap_end;
+u32 __ctru_heap, __ctru_heap_size, __ctru_linear_heap, __ctru_linear_heap_size;
+
+void __system_allocateHeaps(void) {
+    u32 tmp = 0;
+    __ctru_heap_size = HEAP_SIZE;
+    __ctru_heap = 0x08000000;
+    svcControlMemory(&tmp, __ctru_heap, 0, __ctru_heap_size, MEMOP_ALLOC, MEMPERM_READ | MEMPERM_WRITE);
+    fake_heap_start = (char*)__ctru_heap;
+    fake_heap_end = fake_heap_start + __ctru_heap_size;
+    // csndInit y hidInit mapean memoria compartida aquí
+    mappableInit(OS_MAP_AREA_BEGIN, OS_MAP_AREA_END);
+}
+
+void __appInit(void) {
+    srvInit();
+    fsInit();
+    archiveMountSdmc();
+}
+
+void __appExit(void) {
+    archiveUnmountAll();
+    fsExit();
+    srvExit();
+}
+
+// --- Registro -----------------------------------------------------------------
+
+static void blog(const char* fmt, ...) {
+    FILE* f = fopen(BG_LOG, "a");
+    if (!f) return;
+    fprintf(f, "[%10.2f] ", (double)(osGetTime() % 100000000ULL) / 1000.0);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+// --- Lista de canciones -------------------------------------------------------
+
+static char s_tracks[MAX_TRACKS][128];
+static int s_track_count = 0;
+static int s_track = 0;
+
+static int cmp_names(const void* a, const void* b) { return strcasecmp((const char*)a, (const char*)b); }
+
+static void scan_tracks(void) {
+    s_track_count = 0;
+    DIR* d = opendir(BG_DIR);
+    if (!d) return;
+    struct dirent* e;
+    while ((e = readdir(d)) && s_track_count < MAX_TRACKS) {
+        size_t n = strlen(e->d_name);
+        if (n < 5 || n >= sizeof(s_tracks[0]) || strcasecmp(e->d_name + n - 4, ".wav") != 0) continue;
+        snprintf(s_tracks[s_track_count++], sizeof(s_tracks[0]), "%s", e->d_name);
+    }
+    closedir(d);
+    qsort(s_tracks, (size_t)s_track_count, sizeof(s_tracks[0]), cmp_names);
+}
+
+// --- WAV ------------------------------------------------------------------------
+
+static FILE* s_file = NULL;
+static u32 s_rate = 32728, s_channels = 2, s_data_start = 0, s_data_frames = 0;
+static u32 s_file_frame = 0;   // siguiente cuadro por leer
+
+static u32 rd32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
+
+static bool wav_open(const char* name) {
+    char path[192];
+    snprintf(path, sizeof(path), "%s/%s", BG_DIR, name);
+    if (s_file) fclose(s_file);
+    s_file = fopen(path, "rb");
+    if (!s_file) return false;
+    u8 h[12];
+    if (fread(h, 1, 12, s_file) != 12 || memcmp(h, "RIFF", 4) != 0 || memcmp(h + 8, "WAVE", 4) != 0) goto bad;
+    bool have_fmt = false;
+    for (;;) {
+        u8 ch[8];
+        if (fread(ch, 1, 8, s_file) != 8) goto bad;
+        u32 size = rd32(ch + 4);
+        if (memcmp(ch, "fmt ", 4) == 0) {
+            u8 f[16];
+            if (size < 16 || fread(f, 1, 16, s_file) != 16) goto bad;
+            u32 format = f[0] | (f[1] << 8), bits = f[14] | (f[15] << 8);
+            s_channels = f[2] | (f[3] << 8);
+            s_rate = rd32(f + 4);
+            if (format != 1 || bits != 16 || s_channels < 1 || s_channels > 2 || s_rate < 8000 || s_rate > 48000) goto bad;
+            have_fmt = true;
+            fseek(s_file, (long)(size - 16 + (size & 1)), SEEK_CUR);
+        } else if (memcmp(ch, "data", 4) == 0) {
+            if (!have_fmt) goto bad;
+            s_data_start = (u32)ftell(s_file);
+            s_data_frames = size / (2 * s_channels);
+            s_file_frame = 0;
+            return true;
+        } else {
+            fseek(s_file, (long)(size + (size & 1)), SEEK_CUR);
+        }
+    }
+bad:
+    fclose(s_file);
+    s_file = NULL;
+    return false;
+}
+
+static void wav_seek(u32 frame) {
+    if (!s_file) return;
+    if (frame > s_data_frames) frame = s_data_frames;
+    fseek(s_file, (long)(s_data_start + frame * 2 * s_channels), SEEK_SET);
+    s_file_frame = frame;
+}
+
+// --- CSND: anillo PCM por canal, en bucle -------------------------------------
+
+static s16* s_ring[2];
+static u32 s_ring_pa[2];
+static int s_chn[2] = { -1, -1 };
+static u32 s_timer = 0;
+static bool s_running = false;
+static u64 s_start_tick = 0;
+static u64 s_written = 0;       // cuadros puestos en el anillo desde que arrancó
+static u32 s_base_frame = 0;    // cuadro del archivo que corresponde a written = 0
+static bool s_eof = false;
+static s16 s_chunk[CHUNK_FRAMES * 2];
+
+static u64 played_frames(void) {
+    if (!s_running) return 0;
+    return (svcGetSystemTick() - s_start_tick) / (4ULL * s_timer);
+}
+
+static void stop_channels(void) {
+    CSND_SetPlayState((u32)s_chn[0], 0);
+    CSND_SetPlayState((u32)s_chn[1], 0);
+    csndExecCmds(true);
+    s_running = false;
+}
+
+// Llena el anillo hasta `target` cuadros (o hasta que se acabe el archivo, con silencio)
+static void fill_until(u64 target) {
+    while (s_written < target) {
+        size_t idx = (size_t)(s_written % RING_FRAMES);
+        size_t n = (size_t)(target - s_written);
+        if (n > CHUNK_FRAMES) n = CHUNK_FRAMES;
+        if (n > RING_FRAMES - idx) n = RING_FRAMES - idx;
+        size_t got = 0;
+        if (s_file && !s_eof) {
+            size_t want = n;
+            if (want > s_data_frames - s_file_frame) want = s_data_frames - s_file_frame;
+            got = want ? fread(s_chunk, 2 * s_channels, want, s_file) : 0;
+            s_file_frame += got;
+            if (got < n) s_eof = true;
+        }
+        for (size_t i = 0; i < got; i++) {
+            s_ring[0][idx + i] = s_chunk[i * s_channels];
+            s_ring[1][idx + i] = s_chunk[i * s_channels + (s_channels - 1)];
+        }
+        if (got < n) {
+            // Fin del archivo: silencio detrás, y no contar esos cuadros como audio
+            memset(s_ring[0] + idx + got, 0, (n - got) * sizeof(s16));
+            memset(s_ring[1] + idx + got, 0, (n - got) * sizeof(s16));
+        }
+        svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)(s_ring[0] + idx), n * sizeof(s16));
+        svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)(s_ring[1] + idx), n * sizeof(s16));
+        s_written += n;
+        if (got < n) break;
+    }
+}
+
+static void start_channels(void) {
+    s_timer = CSND_TIMER(s_rate);
+    if (s_timer < 0x42) s_timer = 0x42;
+    if (s_timer > 0xFFFF) s_timer = 0xFFFF;
+    s_written = 0;
+    s_eof = false;
+    s_base_frame = s_file_frame;
+    fill_until(RING_FRAMES - GUARD_FRAMES);
+    u32 flags = SOUND_FORMAT_16BIT | SOUND_REPEAT | SOUND_ENABLE | (s_timer << 16);
+    u32 bytes = RING_FRAMES * sizeof(s16);
+    CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[0]), s_ring_pa[0], s_ring_pa[0], bytes, CSND_VOL(1.0f, -1.0f), CSND_VOL(1.0f, -1.0f));
+    CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[1]), s_ring_pa[1], s_ring_pa[1], bytes, CSND_VOL(1.0f, 1.0f), CSND_VOL(1.0f, 1.0f));
+    csndExecCmds(true);
+    s_start_tick = svcGetSystemTick();
+    s_running = true;
+}
+
+// Cuadro del archivo que se está oyendo ahora
+static u32 current_frame(void) {
+    u64 p = played_frames();
+    if (p > s_written) p = s_written;
+    u64 f = s_base_frame + p;
+    return f > s_data_frames ? s_data_frames : (u32)f;
+}
+
+// --- Reproductor ----------------------------------------------------------------
+
+static bool s_paused = false;
+static u32 s_resyncs = 0, s_max_gap_ms = 0;
+
+static bool play_track(int i) {
+    if (s_track_count <= 0) return false;
+    if (s_running) stop_channels();
+    // Si un archivo no sirve, probar con los siguientes (una vuelta como mucho)
+    for (int tries = 0; tries < s_track_count; tries++) {
+        s_track = ((i + tries) % s_track_count + s_track_count) % s_track_count;
+        if (wav_open(s_tracks[s_track])) {
+            blog("suena %d/%d: %s (%lu Hz, %lu canales, %lu s)", s_track + 1, s_track_count, s_tracks[s_track],
+                 (unsigned long)s_rate, (unsigned long)s_channels, (unsigned long)(s_data_frames / s_rate));
+            s_paused = false;
+            start_channels();
+            return true;
+        }
+        blog("no sirve: %s", s_tracks[s_track]);
+    }
+    return false;
+}
+
+static void set_paused(bool pause) {
+    if (pause == s_paused || !s_file) return;
+    if (pause) {
+        u32 at = current_frame();
+        stop_channels();
+        wav_seek(at);
+    } else {
+        start_channels();
+    }
+    s_paused = pause;
+    blog(pause ? "pausa" : "sigue");
+}
+
+// El hilo estuvo sin correr (juego cargando, consola dormida): el anillo dio la vuelta
+// con audio viejo. Retoma desde donde se iba.
+static void resync(void) {
+    u32 at = current_frame();
+    stop_channels();
+    wav_seek(at);
+    start_channels();
+    s_resyncs++;
+}
+
+static void service_audio(void) {
+    if (!s_running) return;
+    u64 played = played_frames();
+    if (s_eof && played >= s_written) {
+        play_track(s_track + 1);
+        return;
+    }
+    if (!s_eof) fill_until(played + RING_FRAMES - GUARD_FRAMES);
+}
+
+int main(void) {
+    remove(BG_LOG);
+    blog("Sound3DS BG: inicio");
+
+    // Una sola copia a la vez: el servicio sirve de testigo (y Sound3DS lo consulta)
+    Handle svc = 0;
+    Result rc = srvRegisterService(&svc, BG_SERVICE, 1);
+    blog("servicio %s: 0x%08lX", BG_SERVICE, (unsigned long)rc);
+
+    Handle notif = 0;
+    srvEnableNotification(&notif);
+
+    // Memoria lineal (contigua) para lo que lee CSND por dirección física
+    u32 lin = 0;
+    rc = svcControlMemory(&lin, 0, 0, 2 * RING_FRAMES * sizeof(s16), MEMOP_ALLOC_LINEAR, MEMPERM_READ | MEMPERM_WRITE);
+    blog("memoria lineal: 0x%08lX en 0x%08lX", (unsigned long)rc, (unsigned long)lin);
+    if (R_FAILED(rc)) return 1;
+    s_ring[0] = (s16*)lin;
+    s_ring[1] = s_ring[0] + RING_FRAMES;
+    s_ring_pa[0] = osConvertVirtToPhys(s_ring[0]);
+    s_ring_pa[1] = osConvertVirtToPhys(s_ring[1]);
+    blog("fisica: 0x%08lX", (unsigned long)s_ring_pa[0]);
+    if (!s_ring_pa[0]) return 1;
+
+    rc = csndInit();
+    blog("csndInit: 0x%08lX canales=0x%08lX", (unsigned long)rc, (unsigned long)csndChannels);
+    if (R_FAILED(rc)) return 1;
+    int found = 0;
+    for (int c = 8; c < CSND_NUM_CHANNELS && found < 2; c++)
+        if (csndChannels & BIT(c)) s_chn[found++] = c;
+    if (found < 2) {
+        blog("sin canales libres");
+        csndExit();
+        return 1;
+    }
+
+    rc = hidInit();
+    blog("hidInit: 0x%08lX", (unsigned long)rc);
+    bool have_hid = R_SUCCEEDED(rc);
+
+    scan_tracks();
+    blog("canciones: %d", s_track_count);
+    if (!play_track(0)) blog("nada que tocar en %s", BG_DIR);
+
+    u64 last = osGetTime(), last_report = last;
+    u32 prev_keys = 0;
+    bool quit = false;
+    while (!quit) {
+        svcSleepThread(TICK_MS * 1000000LL);
+
+        // Aviso de apagado del sistema
+        if (notif && svcWaitSynchronization(notif, 0) == 0) {
+            u32 id = 0;
+            if (R_SUCCEEDED(srvReceiveNotification(&id)) && id == 0x100) quit = true;
+        }
+
+        u64 now = osGetTime();
+        u32 gap = (u32)(now - last);
+        last = now;
+        if (gap > s_max_gap_ms) s_max_gap_ms = gap;
+        if (s_running && gap > GAP_RESYNC_MS) resync();
+
+        if (have_hid) {
+            hidScanInput();
+            u32 held = hidKeysHeld();
+            u32 combo = (held & KEY_SELECT) ? (held & (KEY_A | KEY_B | KEY_X | KEY_Y)) : 0;
+            u32 down = combo & ~prev_keys;
+            prev_keys = combo;
+            if (down & KEY_A) set_paused(!s_paused);
+            else if (down & KEY_X) play_track(s_track + 1);
+            else if (down & KEY_Y) play_track(s_track - 1);
+            else if (down & KEY_B) quit = true;
+        }
+
+        service_audio();
+
+        if (now - last_report >= 15000) {
+            blog("estado: pista %d cuadro %lu resinc=%lu hueco_max=%lu ms", s_track + 1, (unsigned long)current_frame(),
+                 (unsigned long)s_resyncs, (unsigned long)s_max_gap_ms);
+            s_max_gap_ms = 0;
+            last_report = now;
+        }
+    }
+
+    if (s_running) stop_channels();
+    csndExit();
+    if (have_hid) hidExit();
+    if (s_file) fclose(s_file);
+    blog("fin");
+    if (svc) {
+        srvUnregisterService(BG_SERVICE);
+        svcCloseHandle(svc);
+    }
+    return 0;
+}

@@ -17,6 +17,7 @@
 #include "game.h"
 #include "library.h"
 #include "settings.h"
+#include "bg.h"
 #include "i18n.h"
 #include "headset.h"
 #include "subsonic.h"
@@ -1575,6 +1576,25 @@ static void handle_settings_event(const UIEvent* ev) {
                 int k = ev->option > 0 ? ev->option - 1
                       : (s_sleep_opt + (ev->option < 0 ? SLEEP_OPTS - 1 : 1)) % SLEEP_OPTS;
                 sleep_set(k);
+            } else if (row == SETTINGS_ROW_BG) {
+                unsigned long code = 0;
+                BgResult r = bg_start(&code);
+                char msg[96];
+                switch (r) {
+                    case BG_OK:
+                        // La música pasa al módulo: la de la app se pausa
+                        if (audio_is_playing()) toggle_play_pause();
+                        set_status("Segundo plano activo: sal con HOME y abre un juego");
+                        break;
+                    case BG_ALREADY: set_status("Ya está activo. SELECT + B lo cierra"); break;
+                    case BG_NO_MODULE: set_status("Esta versión no trae el modo segundo plano"); break;
+                    case BG_NO_LUMA: set_status("El segundo plano necesita Luma3DS"); break;
+                    case BG_WRITE_FAILED: set_status("No se pudo copiar el módulo a la SD"); break;
+                    default:
+                        snprintf(msg, sizeof(msg), L("No se pudo iniciar (%08lX). Revisa la opción de Luma"), code);
+                        set_status(msg);
+                        break;
+                }
             } else if (row == SETTINGS_ROW_ACCOUNT) {
                 // Tres líneas: SoundCloud, servidor y Bandcamp (con A, la primera conectada)
                 int line = ev->option > 0 ? ev->option - 1
@@ -2493,6 +2513,20 @@ static void autotest_step(void) {
         }
         return;
     }
+    // "bg": Configuración -> Reproducción y la fila del modo segundo plano (en el emulador
+    // no hay Luma: debe avisar sin colgarse)
+    if (strcmp(query, "bg") == 0) {
+        if (stage == 1 && now - t0 > 3000) {
+            if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
+            s_settings_open = true;
+            s_settings_vm.cursor = SETTINGS_ROW_BG;
+            UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_BG };
+            handle_settings_event(&ev);
+            dlog("autotest bg: disponible=%d corriendo=%d", (int)bg_available(), (int)bg_running());
+            stage = 99;
+        }
+        return;
+    }
     // "plist": playlist propia "Prueba" con dos canciones; se reproduce y se abre su menú
     if (strcmp(query, "plist") == 0) {
         if (stage == 1 && now - t0 > 3000 && s_local_scanned) {
@@ -3301,6 +3335,16 @@ int main(int argc, char* argv[]) {
         s_settings_vm.lid_keys = g_settings.lid_keys;
         s_settings_vm.sleep_opt = s_sleep_opt;
         s_settings_vm.sleep_left_s = sleep_left_s();
+        s_settings_vm.bg_available = bg_available();
+        {
+            // Consultar al sistema solo de vez en cuando (y con la pantalla abierta)
+            static u64 bg_checked = 0;
+            u64 t = osGetTime();
+            if (s_settings_open && t - bg_checked > 1000) {
+                s_settings_vm.bg_running = bg_running();
+                bg_checked = t;
+            }
+        }
         subsonic_label(s_menu.server, sizeof(s_menu.server));
         snprintf(s_settings_vm.server, sizeof(s_settings_vm.server), "%s", s_menu.server);
         bandcamp_label(s_settings_vm.bandcamp, sizeof(s_settings_vm.bandcamp));

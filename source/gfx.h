@@ -223,10 +223,12 @@ typedef struct {
 
 // Pantalla de configuración (abajo)
 // Dos páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
-// cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir.
-#define SETTINGS_ROWS 6
+// cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir y
+// modo segundo plano (experimental).
+#define SETTINGS_ROWS 7
 #define SETTINGS_PAGES 2
 #define SETTINGS_ROW_SLEEP 5
+#define SETTINGS_ROW_BG 6
 #define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
 #define SETTINGS_PAGE_FIRST(page) ((page) == 1 ? SETTINGS_ROW_SLEEP : 0)
 #define SETTINGS_PAGE_LAST(page) ((page) == 1 ? SETTINGS_ROWS - 1 : SETTINGS_ROW_SLEEP - 1)
@@ -271,6 +273,8 @@ typedef struct {
     int lid_keys;        // L/R con la tapa cerrada (LidKeys)
     int sleep_opt;       // temporizador para dormir (0 = no ... SLEEP_OPT_END)
     int sleep_left_s;    // segundos que le quedan (si corre por tiempo)
+    bool bg_available;   // la compilación trae el módulo de segundo plano
+    bool bg_running;     // el módulo está corriendo
 } SettingsViewModel;
 
 // Inicializa subsistemas gráficos de 3DS y buffers de texto
