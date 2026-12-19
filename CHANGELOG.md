@@ -1,8 +1,9 @@
 # Historial de cambios
 
-## [0.9.1] - 2026-11-21
+## [1.0.0] - en desarrollo
 
 ### Añadido
+- **Borrar canciones desde la consola**: en Local, el menú de **(Y)** (o el botón **lista +**) trae **Borrar la canción de la SD**. Pide confirmación, borra el archivo y lo saca de Favoritos y de tus playlists; si era la que sonaba, la música se detiene. Antes solo se podía borrar con FBI, ftpd o el PC. Pedido por un usuario.
 - **Adelantar y retroceder con la tapa cerrada**: nuevo modo **Buscar** en Configuración → L/R con la tapa cerrada. Funciona como **Toque** (1 toque pausa, 2 cambian de canción) y además dejar **R** apretado adelanta y **L** retrocede, a saltos de 10 segundos (20 después de unos cuantos), hasta soltarlo. Entre salto y salto suena un momento para saber por dónde va la canción. No pasa del final de la canción ni funciona en las radios. El modo Toque queda como estaba. Pedido por un usuario.
 
 ### Cambiado

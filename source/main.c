@@ -131,7 +131,7 @@ static bool tabs_available(void) {
 }
 
 // Diálogo Sí / No (descargas pendientes de una sesión anterior o desconectar la cuenta)
-typedef enum { DLG_PENDING_DOWNLOADS, DLG_DISCONNECT, DLG_DISCONNECT_SERVER, DLG_DISCONNECT_BANDCAMP, DLG_DELETE_PLAYLIST } DialogKind;
+typedef enum { DLG_PENDING_DOWNLOADS, DLG_DISCONNECT, DLG_DISCONNECT_SERVER, DLG_DISCONNECT_BANDCAMP, DLG_DELETE_PLAYLIST, DLG_DELETE_TRACK } DialogKind;
 static DialogKind s_dialog_kind = DLG_PENDING_DOWNLOADS;
 static bool s_dialog_open = false;
 static DialogViewModel s_dialog;
@@ -175,6 +175,8 @@ static bool s_sheet_open = false;
 static SheetKind s_sheet_kind = SHEET_ADD_TO;
 static int s_sheet_track = -1;      // canción (índice en s_local_all); -1 si no hay
 static int s_sheet_playlist = -1;   // playlist enfocada en el cover flow (SHEET_IN_PLAYLIST)
+static int s_sheet_delete_item = -1;   // fila "Borrar la canción de la SD" en SHEET_ADD_TO (-1: no está)
+static char s_delete_path[256];        // canción que espera la confirmación para borrarse
 
 // Ruta -> índice en s_local_all (las playlists guardan rutas): tabla hash abierta
 #define PATH_HASH_SIZE 4096
@@ -1569,9 +1571,16 @@ static void sheet_add_items(void) {
     s_sheet.count = 0;
     snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%s", L("+ Nueva playlist..."));
     s_sheet.checked[s_sheet.count++] = false;
-    for (int p = 0; p < playlists_count() && s_sheet.count < SHEET_MAX; p++) {
+    for (int p = 0; p < playlists_count() && s_sheet.count < SHEET_MAX - 1; p++) {
         snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%s", playlists_name(p));
         s_sheet.checked[s_sheet.count++] = s_sheet_track >= 0 && playlists_contains(p, s_local_all[s_sheet_track].path);
+    }
+    // Al final, lejos de "+ Nueva playlist": borrar el archivo de la SD (pide confirmación)
+    s_sheet_delete_item = -1;
+    if (s_sheet_track >= 0 && s_sheet_playlist < 0) {
+        s_sheet_delete_item = s_sheet.count;
+        snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%s", L("Borrar la canción de la SD"));
+        s_sheet.checked[s_sheet.count++] = false;
     }
     s_sheet.cursor = 0;
 }
@@ -1589,9 +1598,9 @@ static void open_playlist_sheet(void) {
         s_sheet_kind = SHEET_IN_PLAYLIST;
         s_sheet_playlist = LIB_PL_INDEX(focus);
         snprintf(s_sheet.title, sizeof(s_sheet.title), "%s", playlists_name(s_sheet_playlist));
-        static const char* opts[4] = { "Quitar la canción de la playlist", "Agregar la canción a otra playlist",
-                                       "Renombrar la playlist", "Borrar la playlist" };
-        for (int k = s_sheet_track >= 0 ? 0 : 2; k < 4; k++)
+        static const char* opts[5] = { "Quitar la canción de la playlist", "Agregar la canción a otra playlist",
+                                       "Renombrar la playlist", "Borrar la playlist", "Borrar la canción de la SD" };
+        for (int k = s_sheet_track >= 0 ? 0 : 2; k < (s_sheet_track >= 0 ? 5 : 4); k++)
             snprintf(s_sheet.items[s_sheet.count++], sizeof(s_sheet.items[0]), "%s", L(opts[k]));
     } else {
         if (s_sheet_track < 0) {
@@ -1620,6 +1629,47 @@ static void sheet_new_playlist(void) {
     playlists_refresh(-1);
 }
 
+// Pide confirmación para borrar de la SD la canción del menú
+static void ask_delete_track(void) {
+    s_sheet_open = false;
+    if (s_sheet_track < 0) return;
+    const LocalTrack* t = &s_local_all[s_sheet_track];
+    snprintf(s_delete_path, sizeof(s_delete_path), "%s", t->path);
+    s_dialog_kind = DLG_DELETE_TRACK;
+    snprintf(s_dialog.title, sizeof(s_dialog.title), "%s", L("¿Borrar la canción?"));
+    snprintf(s_dialog.body, sizeof(s_dialog.body), L("\"%s\" se borra de la tarjeta SD. No se puede deshacer."), t->title);
+    s_dialog.account_icon = false;
+    snprintf(s_dialog.yes, sizeof(s_dialog.yes), "Borrar");
+    snprintf(s_dialog.no, sizeof(s_dialog.no), "Cancelar");
+    s_dialog_open = true;
+}
+
+// Borra el archivo confirmado, lo saca de favoritos y playlists y relee la biblioteca
+static void delete_track_confirmed(void) {
+    if (!s_delete_path[0]) return;
+    bool was_playing = s_playing_src == SRC_LOCAL && s_local_playing >= 0 &&
+                       strcmp(s_local_all[s_local_playing].path, s_delete_path) == 0;
+    // Si es la que suena, se detiene para soltar el archivo
+    if (was_playing) {
+        local_stop_stream();
+        audio_stop();
+        s_playback.is_playing = false;
+        s_list_ended = true;
+    }
+    if (remove(s_delete_path) != 0) {
+        dlog("borrar: fallo remove(%s)", s_delete_path);
+        set_status("No se pudo borrar la canción");
+        s_delete_path[0] = 0;
+        return;
+    }
+    dlog("borrar: %s", s_delete_path);
+    if (favorites_has(s_delete_path)) favorites_toggle(s_delete_path);
+    for (int p = 0; p < playlists_count(); p++) playlists_remove(p, s_delete_path);
+    s_delete_path[0] = 0;
+    set_status("Canción borrada");
+    local_rescan();
+}
+
 static void handle_sheet_event(const UIEvent* ev) {
     SheetViewModel* sh = &s_sheet;
     switch (ev->type) {
@@ -1639,6 +1689,10 @@ static void handle_sheet_event(const UIEvent* ev) {
     if (s_sheet_kind == SHEET_ADD_TO) {
         if (pick == 0) {
             sheet_new_playlist();
+            return;
+        }
+        if (pick == s_sheet_delete_item) {
+            ask_delete_track();
             return;
         }
         int p = pick - 1;
@@ -1688,6 +1742,8 @@ static void handle_sheet_event(const UIEvent* ev) {
         snprintf(s_dialog.yes, sizeof(s_dialog.yes), "Borrar");
         snprintf(s_dialog.no, sizeof(s_dialog.no), "Cancelar");
         s_dialog_open = true;
+    } else if (opt == 4) {
+        ask_delete_track();
     }
 }
 
@@ -1973,6 +2029,11 @@ static void poll_playlist(void) {
 }
 
 static void handle_dialog_event(const UIEvent* ev) {
+    if (s_dialog_kind == DLG_DELETE_TRACK) {
+        if (ev->type == UI_ACTION_DIALOG_YES || ev->type == UI_ACTION_DIALOG_NO) s_dialog_open = false;
+        if (ev->type == UI_ACTION_DIALOG_YES) delete_track_confirmed();
+        return;
+    }
     if (s_dialog_kind == DLG_DELETE_PLAYLIST) {
         if (ev->type == UI_ACTION_DIALOG_YES && playlists_delete(s_sheet_playlist)) {
             set_status("Playlist borrada");
@@ -2258,6 +2319,53 @@ static void autotest_step(void) {
             int pct = 0, queued = 0;
             bool busy = network_download_status(title, sizeof(title), &pct, &queued);
             dlog("autotest srvdl: descargando=%d pendientes=%d", (int)busy, queued);
+            stage = 99;
+        }
+        return;
+    }
+    // "delete": en Local, favorito + playlist con la primera canción, se reproduce, se
+    // pide borrarla (queda el diálogo unos segundos) y se confirma
+    if (strcmp(query, "delete") == 0) {
+        if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 0) {
+            if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
+            enter_mode(MODE_LOCAL);
+            int al = library_album_of_track(0);
+            for (int i = 0; i < s_vis_count; i++)
+                if (s_vis_albums[i] == al) s_cf_index = i;
+            s_cf_pos = (float)s_cf_index;
+            local_fill_album_view();
+            s_local_view.cursor = 0;
+            int p = playlists_create("Borrar");
+            if (p >= 0) playlists_add(p, s_local_all[0].path);
+            if (!favorites_has(s_local_all[0].path)) favorites_toggle(s_local_all[0].path);
+            play_track(SRC_LOCAL, 0);
+            open_playlist_sheet();
+            dlog("autotest delete: canciones=%d menu=%d fila_borrar=%d de %d", s_local_count, (int)s_sheet_open,
+                 s_sheet_delete_item, s_sheet.count);
+            t_stage = now;
+            stage = 2;
+        } else if (stage == 2 && now - t_stage > 4000) {
+            UIEvent ev = { .type = UI_ACTION_SHEET_PICK, .track_index = s_sheet_delete_item };
+            handle_sheet_event(&ev);
+            dlog("autotest delete: dialogo=%d ruta=%s", (int)(s_dialog_open && s_dialog_kind == DLG_DELETE_TRACK), s_delete_path);
+            t_stage = now;
+            stage = 3;
+        } else if (stage == 3 && now - t_stage > 5000) {
+            char path[256];
+            snprintf(path, sizeof(path), "%s", s_delete_path);
+            UIEvent ev = { .type = UI_ACTION_DIALOG_YES };
+            handle_dialog_event(&ev);
+            FILE* f = fopen(path, "rb");
+            if (f) fclose(f);
+            dlog("autotest delete: existe=%d favorito=%d sonando=%d", (int)(f != NULL), (int)favorites_has(path),
+                 (int)audio_is_playing());
+            t_stage = now;
+            stage = 4;
+        } else if (stage == 4 && now - t_stage > 4000 && !s_scan_thread) {
+            int in_pl = 0;
+            for (int i = 0; i < playlists_count(); i++)
+                if (strcmp(playlists_name(i), "Borrar") == 0) { in_pl = playlists_size(i); playlists_delete(i); }
+            dlog("autotest delete: canciones=%d en_playlist=%d suena_idx=%d", s_local_count, in_pl, s_local_playing);
             stage = 99;
         }
         return;
