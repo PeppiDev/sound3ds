@@ -209,8 +209,7 @@ static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_up
     bool ours = games_is_ours(tid);
     if (ours) remove(path);
 
-    static ExHeader_Info base, upd, same_sd;
-    u64 upd_tid = tid | 0x0000000E00000000ULL;
+    static ExHeader_Info base;
     Result rc = read_exheader(loader, &base, tid, media, tid, media);
     if (R_FAILED(rc)) {
         log_layout("base", tid, rc, &base);
@@ -221,10 +220,6 @@ static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_up
     // Diagnóstico: las formas posibles de pedir "juego + actualización"
     log_layout("base", tid, rc, &base);
     dlog("bg: %016llX actualizacion instalada=%d medio=%d", (unsigned long long)tid, (int)has_update, (int)media);
-    rc = read_exheader(loader, &upd, tid, media, upd_tid, MEDIATYPE_SD);
-    log_layout("con 0004000E", tid, rc, &upd);
-    rc = read_exheader(loader, &same_sd, tid, media, tid, MEDIATYPE_SD);
-    log_layout("con mismo id en SD", tid, rc, &same_sd);
 #if BG_PATCH_GAMES
     if (has_update) {
         bg_last_skipped++;
@@ -483,3 +478,13 @@ bool bg_send_diag(void) {
     return ok;
 }
 #endif
+
+bool bg_stop(void) {
+    if (!bg_running()) return true;
+    // El módulo revisa este archivo cada 2 s y se cierra si falta
+    remove(BG_DIR "/active");
+    remove(BG_DIR "/state.txt");
+    for (int i = 0; i < 60 && bg_running(); i++) svcSleepThread(100 * 1000000LL);
+    dlog("bg: detener -> corriendo=%d", (int)bg_running());
+    return !bg_running();
+}

@@ -2201,7 +2201,7 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         float by = s_set_row_y[SETTINGS_ROW_BG];
         draw_text(SET_ROW_X + 12, by + 3, 0.45f, st->bg_available ? theme->text_primary : theme->text_muted,
                   "Segundo plano (experimental)");
-        const char* state = !st->bg_available ? "No incluido" : st->bg_running ? "Activo" : "Iniciar";
+        const char* state = !st->bg_available ? "No incluido" : st->bg_running ? "Detener" : "Iniciar";
         float sw = text_width(L(state), 0.40f) + 18;
         fill_round_rect(SET_ROW_X + SET_ROW_W - 10 - sw, by + 3, sw, 16, 6, 0.55f,
                         st->bg_running ? theme->accent : theme->control_btn_bg);

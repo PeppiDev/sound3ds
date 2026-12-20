@@ -31,7 +31,9 @@
 #define CHUNK_FRAMES  4096
 #define MAX_TRACKS    64
 #define TICK_MS       20
-#define GAP_RESYNC_MS 700              // sin correr tanto tiempo (o tras dormir): resincronizar
+#define PREFILL_FRAMES 16384           // lo que se carga antes de arrancar (~0,5 s): el resto, de a poco
+#define FILL_PER_TICK  4096            // tope de lectura por vuelta, para no acaparar la SD
+#define RESYNC_MIN_MS  1500            // no resincronizar más seguido que esto
 
 // --- Arranque sin lo que no hay en un módulo (APT, GSP...) -------------------
 
@@ -214,7 +216,10 @@ static void start_channels(void) {
     s_written = 0;
     s_eof = false;
     s_base_frame = s_file_frame;
-    fill_until(RING_FRAMES - GUARD_FRAMES);
+    // Silencio en lo que aún no se carga: si el hilo se atrasa no suena audio viejo
+    memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
+    fill_until(PREFILL_FRAMES);
     u32 flags = SOUND_FORMAT_16BIT | SOUND_REPEAT | SOUND_ENABLE | (s_timer << 16);
     u32 bytes = RING_FRAMES * sizeof(s16);
     CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[0]), s_ring_pa[0], s_ring_pa[0], bytes, CSND_VOL(1.0f, -1.0f), CSND_VOL(1.0f, -1.0f));
@@ -309,7 +314,12 @@ static void set_paused(bool pause) {
 
 // El hilo estuvo sin correr (juego cargando, consola dormida): el anillo dio la vuelta
 // con audio viejo. Retoma desde donde se iba.
+static u64 s_last_resync = 0;
+
 static void resync(void) {
+    u64 now = osGetTime();
+    if (now - s_last_resync < RESYNC_MIN_MS) return;
+    s_last_resync = now;
     u32 at = current_frame();
     stop_channels();
     wav_seek(at);
@@ -342,7 +352,17 @@ static void service_audio(void) {
         play_track(s_track + 1);
         return;
     }
-    if (!s_eof) fill_until(played + RING_FRAMES - GUARD_FRAMES);
+    if (s_eof) return;
+    if (played + GUARD_FRAMES >= s_written) {
+        // La reproducción alcanzó a lo cargado (hilo sin correr, SD lenta, consola dormida):
+        // lo que se escribiera ahora quedaría detrás del cursor. Retomar desde ahí.
+        resync();
+        return;
+    }
+    // De a poco: una vuelta nunca lee más que FILL_PER_TICK cuadros
+    u64 target = played + RING_FRAMES - GUARD_FRAMES;
+    if (target > s_written + FILL_PER_TICK) target = s_written + FILL_PER_TICK;
+    fill_until(target);
 }
 
 int main(void) {
@@ -425,7 +445,7 @@ int main(void) {
     blog("canciones: %d", s_track_count);
     if (!state_resume() && !play_track(0)) blog("nada que tocar en %s", BG_DIR);
 
-    u64 last = osGetTime(), last_report = last, last_state = last, last_check = last;
+    u64 last = osGetTime(), last_report = last, last_state = last, last_check = last, last_active = last;
     bool user_quit = false;
     u32 prev_keys = 0;
     bool quit = false;
@@ -438,11 +458,19 @@ int main(void) {
             if (R_SUCCEEDED(srvReceiveNotification(&id)) && id == 0x100) quit = true;
         }
 
+        // Cuánto tardó la vuelta anterior completa (solo para el registro)
         u64 now = osGetTime();
         u32 gap = (u32)(now - last);
         last = now;
         if (gap > s_max_gap_ms) s_max_gap_ms = gap;
-        if (s_running && gap > GAP_RESYNC_MS) resync();
+
+        // Sound3DS lo detiene borrando el archivo de señal
+        if (now - last_active >= 2000) {
+            last_active = now;
+            FILE* af = fopen(BG_ACTIVE, "r");
+            if (af) fclose(af);
+            else quit = user_quit = true;
+        }
 
         if (have_hid) {
             hidScanInput();

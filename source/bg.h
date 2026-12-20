@@ -12,6 +12,7 @@
 typedef enum {
     BG_OK = 0,
     BG_ALREADY,      // ya estaba corriendo
+    BG_STOPPED,      // se detuvo (lo usa la interfaz)
     BG_NO_MODULE,    // esta compilación no trae el módulo
     BG_NO_LUMA,      // no es Luma3DS (o es el emulador)
     BG_WRITE_FAILED, // no se pudo copiar el módulo a la SD
@@ -24,6 +25,9 @@ bool bg_available(void);
 bool bg_running(void);
 // Instala (si hace falta) y lanza el módulo. `code` recibe el código de error del sistema.
 BgResult bg_start(unsigned long* code);
+
+// Detiene el módulo (equivale a SELECT + B). false si no respondió en unos segundos.
+bool bg_stop(void);
 
 // Juegos de memoria extendida que quedaron preparados en el último bg_start (en Old
 // 3DS/2DS reinician la consola: el módulo se agrega como dependencia para que vuelva

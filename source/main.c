@@ -1578,12 +1578,22 @@ static void handle_settings_event(const UIEvent* ev) {
                 sleep_set(k);
             } else if (row == SETTINGS_ROW_BG) {
                 unsigned long code = 0;
-#ifdef BG_DIAG
-                bg_send_diag();   // antes de lanzar: lo que quedó de la sesión anterior
-#endif
-                BgResult r = bg_start(&code);
                 char msg[96];
+#ifdef BG_DIAG
+                bg_send_diag();   // lo que quedó de la sesión anterior
+#endif
+                // Si está activo, el botón lo detiene
+                BgResult r = BG_OK;
+                if (bg_running()) {
+                    set_status(bg_stop() ? "Segundo plano detenido" : "El segundo plano no respondió. Reinicia la consola");
+                    s_settings_vm.bg_running = bg_running();
+                    r = BG_STOPPED;
+                } else {
+                    r = bg_start(&code);
+                    s_settings_vm.bg_running = bg_running();
+                }
                 switch (r) {
+                    case BG_STOPPED: break;
                     case BG_OK:
                     case BG_ALREADY:
                         // La música pasa al módulo: la de la app se pausa
