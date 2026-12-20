@@ -343,8 +343,8 @@ BgResult bg_start(unsigned long* code) {
 
     // El módulo solo toca si el usuario lo pidió (también arranca solo con los juegos
     // preparados): este archivo es la señal. SELECT + B lo borra.
-    // Inicio pedido por el usuario: registro nuevo y desde la primera canción
-    remove("sdmc:/3ds/sound3ds/bg.log");
+    // Inicio pedido por el usuario: desde la primera canción. El registro no se borra
+    // (el módulo lo recorta solo): ahí queda lo que pasó al abrir un juego.
     remove(BG_DIR "/state.txt");
     FILE* flag = fopen(BG_DIR "/active", "w");
     if (flag) fclose(flag);

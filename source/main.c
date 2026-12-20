@@ -1578,6 +1578,9 @@ static void handle_settings_event(const UIEvent* ev) {
                 sleep_set(k);
             } else if (row == SETTINGS_ROW_BG) {
                 unsigned long code = 0;
+#ifdef BG_DIAG
+                bg_send_diag();   // antes de lanzar: lo que quedó de la sesión anterior
+#endif
                 BgResult r = bg_start(&code);
                 char msg[96];
                 switch (r) {

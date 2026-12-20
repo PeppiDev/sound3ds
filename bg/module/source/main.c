@@ -322,12 +322,24 @@ static void service_audio(void) {
 }
 
 int main(void) {
+    // El registro se conserva entre arranques (para ver qué pasó al abrir un juego); si
+    // creció mucho, se empieza de nuevo
+    FILE* lf = fopen(BG_LOG, "rb");
+    if (lf) {
+        fseek(lf, 0, SEEK_END);
+        long size = ftell(lf);
+        fclose(lf);
+        if (size > 48 * 1024) remove(BG_LOG);
+    }
     // Arrancó solo junto con un juego preparado, pero el usuario no activó el segundo plano
     FILE* active = fopen(BG_ACTIVE, "r");
-    if (!active) return 0;
+    if (!active) {
+        blog("Sound3DS BG: arranque sin 'active', salgo");
+        return 0;
+    }
     fclose(active);
 
-    blog("Sound3DS BG: inicio");
+    blog("---- Sound3DS BG: inicio ----");
 
     // Una sola copia a la vez: el servicio sirve de testigo (y Sound3DS lo consulta)
     Handle svc = 0;
