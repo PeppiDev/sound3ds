@@ -428,9 +428,12 @@ int main(void) {
     rc = csndInit();
     blog("csndInit: 0x%08lX canales=0x%08lX", (unsigned long)rc, (unsigned long)csndChannels);
     if (R_FAILED(rc)) return 1;
+    // Los dos canales más altos: dentro de Smash algo detenía los canales 8 y 9 una y otra
+    // vez (los juegos que usan CSND suelen ocupar los primeros)
     int found = 0;
-    for (int c = 8; c < CSND_NUM_CHANNELS && found < 2; c++)
+    for (int c = CSND_NUM_CHANNELS - 1; c >= 8 && found < 2; c--)
         if (csndChannels & BIT(c)) s_chn[found++] = c;
+    blog("canales elegidos: %d y %d", s_chn[0], s_chn[1]);
     if (found < 2) {
         blog("sin canales libres");
         csndExit();
@@ -496,12 +499,15 @@ int main(void) {
         }
 
         if (now - last_report >= 20000) {
-            u8 a = 9, b = 9;
-            csndIsPlaying((u32)s_chn[0], &a);
-            csndIsPlaying((u32)s_chn[1], &b);
-            blog("estado: pista %d cuadro %lu resinc=%lu revividos=%lu hueco_max=%lu ms canales=%d,%d", s_track + 1,
+            // Qué canales de CSND están sonando (los nuestros y los de cualquier otro)
+            u32 mask = 0;
+            for (int c = 0; c < CSND_NUM_CHANNELS; c++) {
+                u8 st = 0;
+                if (R_SUCCEEDED(csndIsPlaying((u32)c, &st)) && st) mask |= BIT(c);
+            }
+            blog("estado: pista %d cuadro %lu resinc=%lu revividos=%lu hueco_max=%lu ms activos=%08lX", s_track + 1,
                  (unsigned long)current_frame(), (unsigned long)s_resyncs, (unsigned long)s_revived,
-                 (unsigned long)s_max_gap_ms, (int)a, (int)b);
+                 (unsigned long)s_max_gap_ms, (unsigned long)mask);
             s_max_gap_ms = 0;
             last_report = now;
         }
@@ -514,7 +520,19 @@ int main(void) {
     } else {
         state_save();
     }
-    if (s_running) stop_channels();
+    // Parar siempre (aunque el módulo crea que no suena) y dejar el anillo en silencio:
+    // una vez quedó un trozo repitiéndose después de cerrar. Se comprueba y se reintenta.
+    memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
+    for (int tries = 0; tries < 5; tries++) {
+        stop_channels();
+        svcSleepThread(60 * 1000000LL);
+        u8 a = 0, b = 0;
+        csndIsPlaying((u32)s_chn[0], &a);
+        csndIsPlaying((u32)s_chn[1], &b);
+        if (!a && !b) break;
+        blog("al cerrar: canales aun activos (%d,%d), intento %d", (int)a, (int)b, tries + 1);
+    }
     csndExit();
     if (have_hid) hidExit();
     if (s_file) fclose(s_file);
