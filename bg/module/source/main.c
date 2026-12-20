@@ -20,6 +20,10 @@
 #define BG_ACTIVE   BG_DIR "/active"      // lo crea Sound3DS al activar; sin él, no se toca nada
 #define BG_STATE    BG_DIR "/state.txt"   // canción y posición, para retomar tras un reinicio
 #define STATE_SAVE_MS 10000
+// El módulo también arranca con el menú HOME en cada inicio de la consola. Solo retoma si
+// el estado es reciente (reinicio por un juego de memoria extendida); si es viejo, fue un
+// apagado normal y no debe ponerse a tocar solo.
+#define RESUME_MAX_MS 120000
 
 #define HEAP_SIZE     0x40000          // newlib (stdio, listas): 256 KB
 #define RING_FRAMES   65536            // ~2 s a 32 kHz por canal
@@ -257,7 +261,8 @@ static void state_save(void) {
     if (!s_file || s_track_count <= 0) return;
     FILE* f = fopen(BG_STATE, "w");
     if (!f) return;
-    fprintf(f, "%lu %d\n%s\n", (unsigned long)(s_running ? current_frame() : s_file_frame), (int)s_paused, s_tracks[s_track]);
+    fprintf(f, "%lu %d %llu\n%s\n", (unsigned long)(s_running ? current_frame() : s_file_frame), (int)s_paused,
+            (unsigned long long)osGetTime(), s_tracks[s_track]);
     fclose(f);
 }
 
@@ -269,8 +274,9 @@ static bool state_resume(void) {
     if (!f) return false;
     unsigned long frame = 0;
     int paused = 0;
+    unsigned long long saved_at = 0;
     char name[128] = "";
-    bool ok = fscanf(f, "%lu %d\n", &frame, &paused) == 2 && fgets(name, sizeof(name), f);
+    bool ok = fscanf(f, "%lu %d %llu\n", &frame, &paused, &saved_at) == 3 && fgets(name, sizeof(name), f);
     fclose(f);
     if (!ok) return false;
     name[strcspn(name, "\r\n")] = 0;
@@ -338,6 +344,26 @@ int main(void) {
         return 0;
     }
     fclose(active);
+
+    // Estado viejo: la consola se apagó con el segundo plano activo. No tocar solo.
+    {
+        FILE* sf = fopen(BG_STATE, "r");
+        if (sf) {
+            unsigned long fr = 0;
+            int pa = 0;
+            unsigned long long at = 0;
+            int n = fscanf(sf, "%lu %d %llu", &fr, &pa, &at);
+            fclose(sf);
+            u64 now = osGetTime();
+            if (n != 3 || now < at || now - at > RESUME_MAX_MS) {
+                blog("Sound3DS BG: arranque en frio (estado de hace %llu s), me desactivo",
+                     n == 3 && now >= at ? (unsigned long long)((now - at) / 1000) : 0ULL);
+                remove(BG_STATE);
+                remove(BG_ACTIVE);
+                return 0;
+            }
+        }
+    }
 
     blog("---- Sound3DS BG: inicio ----");
 

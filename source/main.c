@@ -1588,10 +1588,9 @@ static void handle_settings_event(const UIEvent* ev) {
                     case BG_ALREADY:
                         // La música pasa al módulo: la de la app se pausa
                         if (r == BG_OK && audio_is_playing()) toggle_play_pause();
-                        if (bg_last_prepared > 0 || bg_last_skipped > 0) {
-                            snprintf(msg, sizeof(msg), L("Segundo plano activo. Juegos de memoria extendida: %d listos, %d sin soporte"),
-                                     bg_last_prepared > 0 ? bg_last_prepared : 0, bg_last_skipped);
-                            set_status(msg);
+                        if (bg_last_menu != 0) {
+                            set_status(bg_last_menu > 0 ? "Segundo plano activo. Menú HOME preparado"
+                                                        : "Segundo plano activo. No se pudo preparar el menú HOME");
                         } else {
                             set_status(r == BG_OK ? "Segundo plano activo: sal con HOME y abre un juego"
                                                   : "Ya está activo. SELECT + B lo cierra");

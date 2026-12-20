@@ -32,6 +32,8 @@ extern int bg_last_prepared;
 // Juegos de memoria extendida que se dejaron sin preparar por tener una actualización
 // instalada (todavía no compatibles)
 extern int bg_last_skipped;
+// El menú HOME quedó con el módulo como dependencia (1), no se intentó (0) o falló (-1)
+extern int bg_last_menu;
 
 #ifdef BG_DIAG
 // Compilación de diagnóstico: envía debug.log y bg.log al PC de desarrollo

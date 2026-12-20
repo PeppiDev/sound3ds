@@ -259,6 +259,64 @@ static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_up
 #endif
 }
 
+// El menú HOME arranca en cada inicio de la consola, también en el reinicio de los juegos
+// de memoria extendida y al salir de ellos, y no tiene actualizaciones que confundan al
+// sistema. Con el módulo como dependencia suya, vuelve solo en todos esos casos (y él
+// mismo decide si toca: ver bg/module). Devuelve 1 si quedó listo, -1 si falló.
+// OJO: con este parche puesto, si falta el .cxi del módulo el menú HOME no carga. Se
+// recupera desmarcando "Enable game patching" en Luma (SELECT al encender).
+static int prepare_home_menu(Handle loader) {
+    static const u32 menu_low[7] = { 0x00008202, 0x00008F02, 0x00009802, 0x00009802, 0x0000A102, 0x0000A902, 0x0000B102 };
+    u8 region = 0xFF;
+    if (R_FAILED(cfguInit())) return -1;
+    Result rc = CFGU_SecureInfoGetRegion(&region);
+    cfguExit();
+    if (R_FAILED(rc) || region > 6) {
+        dlog("bg: region 0x%08lX %d", (unsigned long)rc, (int)region);
+        return -1;
+    }
+    u64 tid = 0x0004003000000000ULL | menu_low[region];
+    char path[80];
+    exheader_path(path, sizeof(path), tid, true);
+    bool ours = games_is_ours(tid);
+    if (ours) {
+        remove(path);
+    } else {
+        FILE* f = fopen(path, "rb");
+        if (f) {
+            // Un exheader del menú que no pusimos nosotros (otro mod): no tocarlo
+            fclose(f);
+            dlog("bg: el menu HOME ya tiene un exheader ajeno, no se toca");
+            return -1;
+        }
+    }
+    static ExHeader_Info exh;
+    rc = read_exheader(loader, &exh, tid, MEDIATYPE_NAND, tid, MEDIATYPE_NAND);
+    log_layout("menu HOME", tid, rc, &exh);
+    if (R_FAILED(rc) || exh.aci.local_caps.title_id != tid) return -1;
+    int slot = -1, used = 0;
+    for (int i = 0; i < 48; i++) {
+        if (exh.sci.dependencies[i]) used++;
+        if (exh.sci.dependencies[i] == BG_TITLE_ID) { slot = -2; break; }
+        if (exh.sci.dependencies[i] == 0 && slot < 0) slot = i;
+    }
+    if (slot == -1) return -1;
+    if (slot >= 0) exh.sci.dependencies[slot] = BG_TITLE_ID;
+    char dir[64];
+    mkdir("sdmc:/luma/titles", 0777);
+    exheader_path(dir, sizeof(dir), tid, false);
+    mkdir(dir, 0777);
+    if (!write_if_changed(path, (const u8*)&exh, sizeof(exh))) {
+        dlog("bg: no se pudo escribir %s", path);
+        return -1;
+    }
+    if (!ours && s_ours_n < BG_MAX_GAMES) s_ours[s_ours_n++] = tid;
+    dlog("bg: menu HOME %016llX dependencia agregada (lugar %d de %d usadas)", (unsigned long long)tid, slot, used);
+    return 1;
+}
+
+int bg_last_menu = 0;
+
 // Prepara el cartucho puesto y los juegos instalados en la SD. Devuelve cuántos de
 // memoria extendida quedaron listos (-1 si no se pudo hablar con el cargador).
 static int prepare_games(void) {
@@ -266,6 +324,7 @@ static int prepare_games(void) {
     APT_CheckNew3DS(&is_new);
     if (is_new) return 0;   // en New 3DS esos juegos no reinician la consola
 
+    bg_last_menu = 0;
     Handle loader = 0;
     Result rc = svcControlService(SERVICEOP_STEAL_CLIENT_SESSION, &loader, "Loader");
     dlog("bg: sesion Loader 0x%08lX", (unsigned long)rc);
@@ -295,6 +354,7 @@ static int prepare_games(void) {
         }
     }
     amExit();
+    bg_last_menu = prepare_home_menu(loader);
     svcCloseHandle(loader);
 #if !BG_PATCH_GAMES
     // Quitar también los parches de juegos que ya no están a la vista (cartucho fuera)
