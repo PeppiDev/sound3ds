@@ -162,61 +162,69 @@ static void exheader_path(char* out, size_t n, u64 tid, bool file) {
     snprintf(out, n, "sdmc:/luma/titles/%016llX%s", (unsigned long long)tid, file ? "/exheader.bin" : "");
 }
 
+// El parche de exheader está desactivado: la primera versión hizo que Smash se cayera
+// al arrancar (el exheader escrito no calzaba con el código que el sistema cargó, base
+// contra actualización). Mientras tanto solo se anotan los datos para corregirlo.
+#define BG_PATCH_GAMES 0
+
+static Result read_exheader(Handle loader, ExHeader_Info* out, u64 tid, FS_MediaType media, u64 upd_tid,
+                            FS_MediaType upd_media) {
+    FS_ProgramInfo title, update;
+    memset(&title, 0, sizeof(title));
+    memset(&update, 0, sizeof(update));
+    title.programId = tid;
+    title.mediaType = media;
+    update.programId = upd_tid;
+    update.mediaType = upd_media;
+    u64 prog = 0;
+    Result rc = loader_register(loader, &prog, &title, &update);
+    if (R_FAILED(rc)) return rc;
+    rc = loader_get_info(loader, out, prog);
+    loader_unregister(loader, prog);
+    return rc;
+}
+
+static void log_layout(const char* what, u64 tid, Result rc, const ExHeader_Info* e) {
+    if (R_FAILED(rc)) {
+        dlog("bg: %016llX %s: 0x%08lX", (unsigned long long)tid, what, (unsigned long)rc);
+        return;
+    }
+    const ExHeader_CodeSetInfo* c = &e->sci.codeset_info;
+    dlog("bg: %016llX %s: modo %d text %lX+%lX ro %lX+%lX data %lX+%lX bss %lX id %016llX", (unsigned long long)tid, what,
+         (int)e->aci.local_caps.core_info.o3ds_system_mode, (unsigned long)c->text.address, (unsigned long)c->text.size,
+         (unsigned long)c->rodata.address, (unsigned long)c->rodata.size, (unsigned long)c->data.address,
+         (unsigned long)c->data.size, (unsigned long)c->bss_size, (unsigned long long)e->aci.local_caps.title_id);
+}
+
 // Revisa un juego y, si es de memoria extendida, deja su exheader con el módulo como
-// dependencia. Devuelve 1 si quedó parchado, 0 si no hacía falta, -1 si falló.
+// dependencia. Devuelve 1 si es de memoria extendida, 0 si no, -1 si falló.
 static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_update) {
     char path[80];
     exheader_path(path, sizeof(path), tid, true);
-    // Si el parche es nuestro se rehace desde el exheader real (el juego pudo actualizarse)
+    // Los parches nuestros se quitan siempre antes de leer (si no, se leería el parche)
     bool ours = games_is_ours(tid);
     if (ours) remove(path);
 
-    FS_ProgramInfo title, update;
-    memset(&title, 0, sizeof(title));
-    title.programId = tid;
-    title.mediaType = media;
-    update = title;
-    if (has_update) {
-        update.programId = tid | 0x0000000E00000000ULL;
-        update.mediaType = MEDIATYPE_SD;
-    }
-    static ExHeader_Info exh;
-    u64 prog = 0;
-    Result rc = loader_register(loader, &prog, &title, &update);
+    static ExHeader_Info base, upd, same_sd;
+    u64 upd_tid = tid | 0x0000000E00000000ULL;
+    Result rc = read_exheader(loader, &base, tid, media, tid, media);
     if (R_FAILED(rc)) {
-        dlog("bg: %016llX registro 0x%08lX", (unsigned long long)tid, (unsigned long)rc);
+        log_layout("base", tid, rc, &base);
         return -1;
     }
-    rc = loader_get_info(loader, &exh, prog);
-    loader_unregister(loader, prog);
-    if (R_FAILED(rc)) {
-        dlog("bg: %016llX exheader 0x%08lX", (unsigned long long)tid, (unsigned long)rc);
-        return -1;
-    }
-    int mode = exh.aci.local_caps.core_info.o3ds_system_mode;
-    if (mode == SYSMODE_O3DS_PROD) return 0;
+    if (base.aci.local_caps.core_info.o3ds_system_mode == SYSMODE_O3DS_PROD) return 0;
 
-    int slot = -1;
-    for (int i = 0; i < 48; i++) {
-        if (exh.sci.dependencies[i] == BG_TITLE_ID) { slot = -2; break; }
-        if (exh.sci.dependencies[i] == 0 && slot < 0) slot = i;
-    }
-    if (slot == -1) {
-        dlog("bg: %016llX sin espacio para dependencias", (unsigned long long)tid);
-        return -1;
-    }
-    if (slot >= 0) exh.sci.dependencies[slot] = BG_TITLE_ID;
-
-    char dir[64];
-    mkdir("sdmc:/luma/titles", 0777);
-    exheader_path(dir, sizeof(dir), tid, false);
-    mkdir(dir, 0777);
-    if (!write_if_changed(path, (const u8*)&exh, sizeof(exh))) {
-        dlog("bg: no se pudo escribir %s", path);
-        return -1;
-    }
-    if (!ours && s_ours_n < BG_MAX_GAMES) s_ours[s_ours_n++] = tid;
-    dlog("bg: %016llX modo %d: dependencia agregada", (unsigned long long)tid, mode);
+    // Diagnóstico: las formas posibles de pedir "juego + actualización"
+    log_layout("base", tid, rc, &base);
+    dlog("bg: %016llX actualizacion instalada=%d medio=%d", (unsigned long long)tid, (int)has_update, (int)media);
+    rc = read_exheader(loader, &upd, tid, media, upd_tid, MEDIATYPE_SD);
+    log_layout("con 0004000E", tid, rc, &upd);
+    rc = read_exheader(loader, &same_sd, tid, media, tid, MEDIATYPE_SD);
+    log_layout("con mismo id en SD", tid, rc, &same_sd);
+    (void)has_update;
+#if BG_PATCH_GAMES
+    // (pendiente: elegir el exheader correcto con los datos del diagnóstico)
+#endif
     return 1;
 }
 
@@ -256,6 +264,16 @@ static int prepare_games(void) {
     }
     amExit();
     svcCloseHandle(loader);
+#if !BG_PATCH_GAMES
+    // Quitar también los parches de juegos que ya no están a la vista (cartucho fuera)
+    for (int i = 0; i < s_ours_n; i++) {
+        char path[80];
+        exheader_path(path, sizeof(path), s_ours[i], true);
+        remove(path);
+        dlog("bg: parche quitado %016llX", (unsigned long long)s_ours[i]);
+    }
+    s_ours_n = 0;
+#endif
     games_save();
     dlog("bg: juegos revisados %d, de memoria extendida %d", checked, ready);
     return ready;

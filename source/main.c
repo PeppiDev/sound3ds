@@ -1584,7 +1584,7 @@ static void handle_settings_event(const UIEvent* ev) {
                     case BG_OK:
                         // La música pasa al módulo: la de la app se pausa
                         if (audio_is_playing()) toggle_play_pause();
-                        if (bg_last_prepared > 0) {
+                        if (bg_last_prepared > 0 && false /* parche desactivado */) {
                             snprintf(msg, sizeof(msg), L("Segundo plano activo. Juegos de memoria extendida listos: %d"),
                                      bg_last_prepared);
                             set_status(msg);
@@ -1593,7 +1593,7 @@ static void handle_settings_event(const UIEvent* ev) {
                         }
                         break;
                     case BG_ALREADY:
-                        if (bg_last_prepared > 0) {
+                        if (bg_last_prepared > 0 && false /* parche desactivado */) {
                             snprintf(msg, sizeof(msg), L("Ya está activo. Juegos de memoria extendida listos: %d"),
                                      bg_last_prepared);
                             set_status(msg);
