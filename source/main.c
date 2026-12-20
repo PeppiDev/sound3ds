@@ -1609,6 +1609,9 @@ static void handle_settings_event(const UIEvent* ev) {
                         set_status(msg);
                         break;
                 }
+#ifdef BG_DIAG
+                set_status(bg_send_diag() ? "Diagnóstico enviado al PC" : "No se pudo enviar el diagnóstico");
+#endif
             } else if (row == SETTINGS_ROW_ACCOUNT) {
                 // Tres líneas: SoundCloud, servidor y Bandcamp (con A, la primera conectada)
                 int line = ev->option > 0 ? ev->option - 1

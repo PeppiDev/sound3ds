@@ -346,3 +346,48 @@ BgResult bg_start(unsigned long* code) {
     dlog("bg: corriendo=%d", (int)bg_running());
     return BG_OK;
 }
+
+#ifdef BG_DIAG
+// Solo en compilaciones de diagnóstico: envía los registros al PC de desarrollo
+// (EXTRA=-DBG_DIAG; en el PC escucha contexto/herramientas/MP3DS/recibir_diag.py, puerto 8001). Quitar antes de publicar.
+#ifndef BG_DIAG_URL
+#define BG_DIAG_URL "http://192.168.10.3:8001/log"
+#endif
+#include <curl/curl.h>
+#include <stdlib.h>
+
+static size_t diag_sink(char* p, size_t sz, size_t n, void* u) { (void)p; (void)u; return sz * n; }
+
+bool bg_send_diag(void) {
+    static const char* const files[2] = { "sdmc:/3ds/sound3ds/debug.log", "sdmc:/3ds/sound3ds/bg.log" };
+    size_t cap = 96 * 1024, len = 0;
+    char* buf = malloc(cap);
+    if (!buf) return false;
+    for (int i = 0; i < 2; i++) {
+        len += (size_t)snprintf(buf + len, cap - len, "===== %s =====\n", files[i]);
+        FILE* f = fopen(files[i], "rb");
+        if (!f) continue;
+        // Si es largo, lo último es lo que importa
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f), room = (long)(cap - len) - 64 - (i == 0 ? 16 * 1024 : 0);
+        fseek(f, size > room ? size - room : 0, SEEK_SET);
+        len += fread(buf + len, 1, (size_t)(size > room ? room : size), f);
+        fclose(f);
+        buf[len++] = '\n';
+    }
+    CURL* c = curl_easy_init();
+    bool ok = false;
+    if (c) {
+        curl_easy_setopt(c, CURLOPT_URL, BG_DIAG_URL);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, buf);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)len);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, diag_sink);
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 5L);
+        curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
+        ok = curl_easy_perform(c) == CURLE_OK;
+        curl_easy_cleanup(c);
+    }
+    free(buf);
+    return ok;
+}
+#endif

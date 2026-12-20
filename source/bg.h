@@ -30,4 +30,9 @@ BgResult bg_start(unsigned long* code);
 // con ellos). -1 si no se pudo consultar al sistema.
 extern int bg_last_prepared;
 
+#ifdef BG_DIAG
+// Compilación de diagnóstico: envía debug.log y bg.log al PC de desarrollo
+bool bg_send_diag(void);
+#endif
+
 #endif // BG_H
