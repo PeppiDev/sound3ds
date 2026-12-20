@@ -317,6 +317,24 @@ static void resync(void) {
     s_resyncs++;
 }
 
+// El sistema puede detener los canales por su cuenta (en el arranque de un juego de
+// memoria extendida el módulo decía estar tocando y no se oía nada). Se le pregunta a
+// CSND si de verdad siguen activos y, si no, se retoma.
+static u32 s_revived = 0;
+
+static void check_channels(void) {
+    if (!s_running) return;
+    u8 a = 1, b = 1;
+    Result ra = csndIsPlaying((u32)s_chn[0], &a);
+    Result rb = csndIsPlaying((u32)s_chn[1], &b);
+    if (R_FAILED(ra) || R_FAILED(rb)) return;
+    if (a && b) return;
+    if (s_revived < 20 || (s_revived % 50) == 0)
+        blog("canales detenidos por el sistema (%d,%d): retomo (%lu)", (int)a, (int)b, (unsigned long)s_revived);
+    s_revived++;
+    resync();
+}
+
 static void service_audio(void) {
     if (!s_running) return;
     u64 played = played_frames();
@@ -407,7 +425,7 @@ int main(void) {
     blog("canciones: %d", s_track_count);
     if (!state_resume() && !play_track(0)) blog("nada que tocar en %s", BG_DIR);
 
-    u64 last = osGetTime(), last_report = last, last_state = last;
+    u64 last = osGetTime(), last_report = last, last_state = last, last_check = last;
     bool user_quit = false;
     u32 prev_keys = 0;
     bool quit = false;
@@ -438,6 +456,10 @@ int main(void) {
             else if (down & KEY_B) quit = user_quit = true;
         }
 
+        if (now - last_check >= 500) {
+            check_channels();
+            last_check = now;
+        }
         service_audio();
 
         if (s_running && now - last_state >= STATE_SAVE_MS) {
@@ -445,9 +467,13 @@ int main(void) {
             last_state = now;
         }
 
-        if (now - last_report >= 60000) {
-            blog("estado: pista %d cuadro %lu resinc=%lu hueco_max=%lu ms", s_track + 1, (unsigned long)current_frame(),
-                 (unsigned long)s_resyncs, (unsigned long)s_max_gap_ms);
+        if (now - last_report >= 20000) {
+            u8 a = 9, b = 9;
+            csndIsPlaying((u32)s_chn[0], &a);
+            csndIsPlaying((u32)s_chn[1], &b);
+            blog("estado: pista %d cuadro %lu resinc=%lu revividos=%lu hueco_max=%lu ms canales=%d,%d", s_track + 1,
+                 (unsigned long)current_frame(), (unsigned long)s_resyncs, (unsigned long)s_revived,
+                 (unsigned long)s_max_gap_ms, (int)a, (int)b);
             s_max_gap_ms = 0;
             last_report = now;
         }
