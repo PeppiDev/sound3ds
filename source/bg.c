@@ -162,10 +162,14 @@ static void exheader_path(char* out, size_t n, u64 tid, bool file) {
     snprintf(out, n, "sdmc:/luma/titles/%016llX%s", (unsigned long long)tid, file ? "/exheader.bin" : "");
 }
 
-// El parche de exheader está desactivado: la primera versión hizo que Smash se cayera
-// al arrancar (el exheader escrito no calzaba con el código que el sistema cargó, base
-// contra actualización). Mientras tanto solo se anotan los datos para corregirlo.
-#define BG_PATCH_GAMES 0
+// Solo se parchan los juegos SIN actualización instalada. Con actualización, el exheader
+// de reemplazo vale para el juego base y para la actualización a la vez (Luma lo busca
+// por el id del juego), y en la prueba con Smash el sistema terminó cargando el código
+// base con el exheader de la actualización y se cayó al arrancar. Falta entender cómo
+// decide el sistema; mientras tanto esos juegos se dejan intactos.
+#define BG_PATCH_GAMES 1
+
+int bg_last_skipped = 0;
 
 static Result read_exheader(Handle loader, ExHeader_Info* out, u64 tid, FS_MediaType media, u64 upd_tid,
                             FS_MediaType upd_media) {
@@ -221,11 +225,38 @@ static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_up
     log_layout("con 0004000E", tid, rc, &upd);
     rc = read_exheader(loader, &same_sd, tid, media, tid, MEDIATYPE_SD);
     log_layout("con mismo id en SD", tid, rc, &same_sd);
-    (void)has_update;
 #if BG_PATCH_GAMES
-    // (pendiente: elegir el exheader correcto con los datos del diagnóstico)
-#endif
+    if (has_update) {
+        bg_last_skipped++;
+        for (int i = 0; i < s_ours_n; i++)
+            if (s_ours[i] == tid) s_ours[i] = s_ours[--s_ours_n];
+        return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < 48; i++) {
+        if (base.sci.dependencies[i] == BG_TITLE_ID) { slot = -2; break; }
+        if (base.sci.dependencies[i] == 0 && slot < 0) slot = i;
+    }
+    if (slot == -1) {
+        dlog("bg: %016llX sin espacio para dependencias", (unsigned long long)tid);
+        return -1;
+    }
+    if (slot >= 0) base.sci.dependencies[slot] = BG_TITLE_ID;
+    char dir[64];
+    mkdir("sdmc:/luma/titles", 0777);
+    exheader_path(dir, sizeof(dir), tid, false);
+    mkdir(dir, 0777);
+    if (!write_if_changed(path, (const u8*)&base, sizeof(base))) {
+        dlog("bg: no se pudo escribir %s", path);
+        return -1;
+    }
+    if (!ours && s_ours_n < BG_MAX_GAMES) s_ours[s_ours_n++] = tid;
+    dlog("bg: %016llX dependencia agregada (lugar %d)", (unsigned long long)tid, slot);
     return 1;
+#else
+    (void)has_update;
+    return 0;
+#endif
 }
 
 // Prepara el cartucho puesto y los juegos instalados en la SD. Devuelve cuántos de
@@ -244,6 +275,7 @@ static int prepare_games(void) {
         return -1;
     }
     games_load();
+    bg_last_skipped = 0;
 
     static u64 tids[512];
     int ready = 0, checked = 0;

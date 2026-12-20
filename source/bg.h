@@ -29,6 +29,9 @@ BgResult bg_start(unsigned long* code);
 // 3DS/2DS reinician la consola: el módulo se agrega como dependencia para que vuelva
 // con ellos). -1 si no se pudo consultar al sistema.
 extern int bg_last_prepared;
+// Juegos de memoria extendida que se dejaron sin preparar por tener una actualización
+// instalada (todavía no compatibles)
+extern int bg_last_skipped;
 
 #ifdef BG_DIAG
 // Compilación de diagnóstico: envía debug.log y bg.log al PC de desarrollo
