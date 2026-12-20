@@ -17,6 +17,9 @@
 #define BG_DIR      "sdmc:/3ds/sound3ds/bg"
 #define BG_LOG      "sdmc:/3ds/sound3ds/bg.log"
 #define BG_SERVICE  "s3ds:bg"
+#define BG_ACTIVE   BG_DIR "/active"      // lo crea Sound3DS al activar; sin él, no se toca nada
+#define BG_STATE    BG_DIR "/state.txt"   // canción y posición, para retomar tras un reinicio
+#define STATE_SAVE_MS 10000
 
 #define HEAP_SIZE     0x40000          // newlib (stdio, listas): 256 KB
 #define RING_FRAMES   65536            // ~2 s a 32 kHz por canal
@@ -248,6 +251,42 @@ static bool play_track(int i) {
     return false;
 }
 
+// Guarda qué suena y dónde: los juegos de memoria extendida reinician la consola y el
+// módulo vuelve a arrancar con ellos
+static void state_save(void) {
+    if (!s_file || s_track_count <= 0) return;
+    FILE* f = fopen(BG_STATE, "w");
+    if (!f) return;
+    fprintf(f, "%lu %d\n%s\n", (unsigned long)(s_running ? current_frame() : s_file_frame), (int)s_paused, s_tracks[s_track]);
+    fclose(f);
+}
+
+static void set_paused(bool pause);
+
+// Retoma lo guardado. false si no había nada (o la canción ya no está)
+static bool state_resume(void) {
+    FILE* f = fopen(BG_STATE, "r");
+    if (!f) return false;
+    unsigned long frame = 0;
+    int paused = 0;
+    char name[128] = "";
+    bool ok = fscanf(f, "%lu %d\n", &frame, &paused) == 2 && fgets(name, sizeof(name), f);
+    fclose(f);
+    if (!ok) return false;
+    name[strcspn(name, "\r\n")] = 0;
+    for (int i = 0; i < s_track_count; i++) {
+        if (strcmp(s_tracks[i], name) != 0) continue;
+        s_track = i;
+        if (!wav_open(s_tracks[i])) return false;
+        wav_seek((u32)frame);
+        blog("retoma %s en el cuadro %lu%s", name, frame, paused ? " (en pausa)" : "");
+        s_paused = paused != 0;
+        if (!s_paused) start_channels();
+        return true;
+    }
+    return false;
+}
+
 static void set_paused(bool pause) {
     if (pause == s_paused || !s_file) return;
     if (pause) {
@@ -259,6 +298,7 @@ static void set_paused(bool pause) {
     }
     s_paused = pause;
     blog(pause ? "pausa" : "sigue");
+    state_save();
 }
 
 // El hilo estuvo sin correr (juego cargando, consola dormida): el anillo dio la vuelta
@@ -282,7 +322,11 @@ static void service_audio(void) {
 }
 
 int main(void) {
-    remove(BG_LOG);
+    // Arrancó solo junto con un juego preparado, pero el usuario no activó el segundo plano
+    FILE* active = fopen(BG_ACTIVE, "r");
+    if (!active) return 0;
+    fclose(active);
+
     blog("Sound3DS BG: inicio");
 
     // Una sola copia a la vez: el servicio sirve de testigo (y Sound3DS lo consulta)
@@ -323,9 +367,10 @@ int main(void) {
 
     scan_tracks();
     blog("canciones: %d", s_track_count);
-    if (!play_track(0)) blog("nada que tocar en %s", BG_DIR);
+    if (!state_resume() && !play_track(0)) blog("nada que tocar en %s", BG_DIR);
 
-    u64 last = osGetTime(), last_report = last;
+    u64 last = osGetTime(), last_report = last, last_state = last;
+    bool user_quit = false;
     u32 prev_keys = 0;
     bool quit = false;
     while (!quit) {
@@ -352,12 +397,17 @@ int main(void) {
             if (down & KEY_A) set_paused(!s_paused);
             else if (down & KEY_X) play_track(s_track + 1);
             else if (down & KEY_Y) play_track(s_track - 1);
-            else if (down & KEY_B) quit = true;
+            else if (down & KEY_B) quit = user_quit = true;
         }
 
         service_audio();
 
-        if (now - last_report >= 15000) {
+        if (s_running && now - last_state >= STATE_SAVE_MS) {
+            state_save();
+            last_state = now;
+        }
+
+        if (now - last_report >= 60000) {
             blog("estado: pista %d cuadro %lu resinc=%lu hueco_max=%lu ms", s_track + 1, (unsigned long)current_frame(),
                  (unsigned long)s_resyncs, (unsigned long)s_max_gap_ms);
             s_max_gap_ms = 0;
@@ -365,6 +415,13 @@ int main(void) {
         }
     }
 
+    if (user_quit) {
+        // Salida pedida: la próxima vez se empieza de cero y no se arranca solo
+        remove(BG_STATE);
+        remove(BG_ACTIVE);
+    } else {
+        state_save();
+    }
     if (s_running) stop_channels();
     csndExit();
     if (have_hid) hidExit();

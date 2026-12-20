@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define BG_TITLE_ID 0x000401300053D502ULL
 #define BG_CXI_PATH "sdmc:/luma/sysmodules/000401300053D502.cxi"
@@ -82,22 +84,205 @@ static bool dir_has_wav(void) {
     return any;
 }
 
+// ---------------------------------------------------------------------------
+// Juegos de memoria extendida (Old 3DS/2DS): al abrirlos la consola se reinicia y el
+// módulo muere. Para que vuelva solo, se agrega como dependencia del juego: Luma3DS
+// usa sdmc:/luma/titles/<id>/exheader.bin en vez del exheader del juego (opción
+// "Enable game patching"), y el sistema lanza las dependencias junto con el juego.
+// El exheader original se le pide al cargador del sistema (puerto "Loader").
+// ---------------------------------------------------------------------------
+
+#define BG_GAMES_LIST BG_DIR "/games.txt"   // juegos ya parchados (uno por línea, en hex)
+#define BG_MAX_GAMES 64
+
+static Result loader_register(Handle h, u64* prog, const FS_ProgramInfo* title, const FS_ProgramInfo* update) {
+    u32* cmd = getThreadCommandBuffer();
+    cmd[0] = IPC_MakeHeader(2, 8, 0);
+    memcpy(&cmd[1], title, sizeof(FS_ProgramInfo));
+    memcpy(&cmd[5], update, sizeof(FS_ProgramInfo));
+    Result rc = svcSendSyncRequest(h);
+    if (R_FAILED(rc)) return rc;
+    *prog = ((u64)cmd[3] << 32) | cmd[2];
+    return (Result)cmd[1];
+}
+
+static Result loader_unregister(Handle h, u64 prog) {
+    u32* cmd = getThreadCommandBuffer();
+    cmd[0] = IPC_MakeHeader(3, 2, 0);
+    cmd[1] = (u32)prog;
+    cmd[2] = (u32)(prog >> 32);
+    Result rc = svcSendSyncRequest(h);
+    return R_FAILED(rc) ? rc : (Result)cmd[1];
+}
+
+static Result loader_get_info(Handle h, ExHeader_Info* out, u64 prog) {
+    u32* cmd = getThreadCommandBuffer();
+    u32* sbuf = getThreadStaticBuffers();
+    cmd[0] = IPC_MakeHeader(4, 2, 0);
+    cmd[1] = (u32)prog;
+    cmd[2] = (u32)(prog >> 32);
+    u32 keep[2] = { sbuf[0], sbuf[1] };
+    sbuf[0] = IPC_Desc_StaticBuffer(sizeof(ExHeader_Info), 0);
+    sbuf[1] = (u32)out;
+    Result rc = svcSendSyncRequest(h);
+    sbuf[0] = keep[0];
+    sbuf[1] = keep[1];
+    return R_FAILED(rc) ? rc : (Result)cmd[1];
+}
+
+static u64 s_ours[BG_MAX_GAMES];
+static int s_ours_n = 0;
+
+static void games_load(void) {
+    s_ours_n = 0;
+    FILE* f = fopen(BG_GAMES_LIST, "r");
+    if (!f) return;
+    char line[32];
+    while (s_ours_n < BG_MAX_GAMES && fgets(line, sizeof(line), f)) {
+        u64 t = strtoull(line, NULL, 16);
+        if (t) s_ours[s_ours_n++] = t;
+    }
+    fclose(f);
+}
+
+static void games_save(void) {
+    FILE* f = fopen(BG_GAMES_LIST, "w");
+    if (!f) return;
+    for (int i = 0; i < s_ours_n; i++) fprintf(f, "%016llX\n", (unsigned long long)s_ours[i]);
+    fclose(f);
+}
+
+static bool games_is_ours(u64 tid) {
+    for (int i = 0; i < s_ours_n; i++)
+        if (s_ours[i] == tid) return true;
+    return false;
+}
+
+static void exheader_path(char* out, size_t n, u64 tid, bool file) {
+    snprintf(out, n, "sdmc:/luma/titles/%016llX%s", (unsigned long long)tid, file ? "/exheader.bin" : "");
+}
+
+// Revisa un juego y, si es de memoria extendida, deja su exheader con el módulo como
+// dependencia. Devuelve 1 si quedó parchado, 0 si no hacía falta, -1 si falló.
+static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_update) {
+    char path[80];
+    exheader_path(path, sizeof(path), tid, true);
+    // Si el parche es nuestro se rehace desde el exheader real (el juego pudo actualizarse)
+    bool ours = games_is_ours(tid);
+    if (ours) remove(path);
+
+    FS_ProgramInfo title, update;
+    memset(&title, 0, sizeof(title));
+    title.programId = tid;
+    title.mediaType = media;
+    update = title;
+    if (has_update) {
+        update.programId = tid | 0x0000000E00000000ULL;
+        update.mediaType = MEDIATYPE_SD;
+    }
+    static ExHeader_Info exh;
+    u64 prog = 0;
+    Result rc = loader_register(loader, &prog, &title, &update);
+    if (R_FAILED(rc)) {
+        dlog("bg: %016llX registro 0x%08lX", (unsigned long long)tid, (unsigned long)rc);
+        return -1;
+    }
+    rc = loader_get_info(loader, &exh, prog);
+    loader_unregister(loader, prog);
+    if (R_FAILED(rc)) {
+        dlog("bg: %016llX exheader 0x%08lX", (unsigned long long)tid, (unsigned long)rc);
+        return -1;
+    }
+    int mode = exh.aci.local_caps.core_info.o3ds_system_mode;
+    if (mode == SYSMODE_O3DS_PROD) return 0;
+
+    int slot = -1;
+    for (int i = 0; i < 48; i++) {
+        if (exh.sci.dependencies[i] == BG_TITLE_ID) { slot = -2; break; }
+        if (exh.sci.dependencies[i] == 0 && slot < 0) slot = i;
+    }
+    if (slot == -1) {
+        dlog("bg: %016llX sin espacio para dependencias", (unsigned long long)tid);
+        return -1;
+    }
+    if (slot >= 0) exh.sci.dependencies[slot] = BG_TITLE_ID;
+
+    char dir[64];
+    mkdir("sdmc:/luma/titles", 0777);
+    exheader_path(dir, sizeof(dir), tid, false);
+    mkdir(dir, 0777);
+    if (!write_if_changed(path, (const u8*)&exh, sizeof(exh))) {
+        dlog("bg: no se pudo escribir %s", path);
+        return -1;
+    }
+    if (!ours && s_ours_n < BG_MAX_GAMES) s_ours[s_ours_n++] = tid;
+    dlog("bg: %016llX modo %d: dependencia agregada", (unsigned long long)tid, mode);
+    return 1;
+}
+
+// Prepara el cartucho puesto y los juegos instalados en la SD. Devuelve cuántos de
+// memoria extendida quedaron listos (-1 si no se pudo hablar con el cargador).
+static int prepare_games(void) {
+    bool is_new = false;
+    APT_CheckNew3DS(&is_new);
+    if (is_new) return 0;   // en New 3DS esos juegos no reinician la consola
+
+    Handle loader = 0;
+    Result rc = svcControlService(SERVICEOP_STEAL_CLIENT_SESSION, &loader, "Loader");
+    dlog("bg: sesion Loader 0x%08lX", (unsigned long)rc);
+    if (R_FAILED(rc) || !loader) return -1;
+    if (R_FAILED(amInit())) {
+        svcCloseHandle(loader);
+        return -1;
+    }
+    games_load();
+
+    static u64 tids[512];
+    int ready = 0, checked = 0;
+    static const FS_MediaType medias[2] = { MEDIATYPE_GAME_CARD, MEDIATYPE_SD };
+    for (int m = 0; m < 2; m++) {
+        u32 count = 0, got = 0;
+        if (R_FAILED(AM_GetTitleCount(medias[m], &count)) || count == 0) continue;
+        if (count > 512) count = 512;
+        if (R_FAILED(AM_GetTitleList(&got, medias[m], count, tids))) continue;
+        for (u32 i = 0; i < got; i++) {
+            if ((tids[i] >> 32) != 0x00040000) continue;   // solo juegos y apps
+            u64 upd = tids[i] | 0x0000000E00000000ULL;
+            AM_TitleEntry e;
+            bool has_update = R_SUCCEEDED(AM_GetTitleInfo(MEDIATYPE_SD, 1, &upd, &e));
+            checked++;
+            if (prepare_title(loader, tids[i], medias[m], has_update) == 1) ready++;
+        }
+    }
+    amExit();
+    svcCloseHandle(loader);
+    games_save();
+    dlog("bg: juegos revisados %d, de memoria extendida %d", checked, ready);
+    return ready;
+}
+
+int bg_last_prepared = 0;
+
 BgResult bg_start(unsigned long* code) {
     if (code) *code = 0;
     if (!bg_available()) return BG_NO_MODULE;
     if (!is_luma()) return BG_NO_LUMA;
-    if (bg_running()) return BG_ALREADY;
 
+    mkdir("sdmc:/3ds", 0777);
+    mkdir("sdmc:/3ds/sound3ds", 0777);
+    mkdir(BG_DIR, 0777);
     mkdir("sdmc:/luma", 0777);
     mkdir("sdmc:/luma/sysmodules", 0777);
+    // Primero el módulo: un juego preparado no abre si su dependencia no está en la SD
     if (!write_if_changed(BG_CXI_PATH, s3dsbg_cxi_bin, (size_t)(s3dsbg_cxi_bin_end - s3dsbg_cxi_bin))) {
         dlog("bg: no se pudo escribir %s", BG_CXI_PATH);
         return BG_WRITE_FAILED;
     }
+    // También si ya corre: puede haber un cartucho o un juego nuevo que preparar
+    bg_last_prepared = prepare_games();
+    if (bg_running()) return BG_ALREADY;
+
     // Prueba de concepto: sin canciones preparadas, deja las de muestra
-    mkdir("sdmc:/3ds", 0777);
-    mkdir("sdmc:/3ds/sound3ds", 0777);
-    mkdir(BG_DIR, 0777);
     if (!dir_has_wav()) {
         if (bgtest_wav_bin && &bgtest_wav_bin_end[0] > &bgtest_wav_bin[0])
             write_if_changed(BG_DIR "/01 Melodia.wav", bgtest_wav_bin, (size_t)(bgtest_wav_bin_end - bgtest_wav_bin));
@@ -105,6 +290,14 @@ BgResult bg_start(unsigned long* code) {
             write_if_changed(BG_DIR "/02 Melodia rapida.wav", bgtest2_wav_bin,
                              (size_t)(bgtest2_wav_bin_end - bgtest2_wav_bin));
     }
+
+    // El módulo solo toca si el usuario lo pidió (también arranca solo con los juegos
+    // preparados): este archivo es la señal. SELECT + B lo borra.
+    // Inicio pedido por el usuario: registro nuevo y desde la primera canción
+    remove("sdmc:/3ds/sound3ds/bg.log");
+    remove(BG_DIR "/state.txt");
+    FILE* flag = fopen(BG_DIR "/active", "w");
+    if (flag) fclose(flag);
 
     // pm:app no está en la lista de servicios de una app normal: Luma deja tomar una sesión
     Handle pm = 0;

@@ -1584,9 +1584,23 @@ static void handle_settings_event(const UIEvent* ev) {
                     case BG_OK:
                         // La música pasa al módulo: la de la app se pausa
                         if (audio_is_playing()) toggle_play_pause();
-                        set_status("Segundo plano activo: sal con HOME y abre un juego");
+                        if (bg_last_prepared > 0) {
+                            snprintf(msg, sizeof(msg), L("Segundo plano activo. Juegos de memoria extendida listos: %d"),
+                                     bg_last_prepared);
+                            set_status(msg);
+                        } else {
+                            set_status("Segundo plano activo: sal con HOME y abre un juego");
+                        }
                         break;
-                    case BG_ALREADY: set_status("Ya está activo. SELECT + B lo cierra"); break;
+                    case BG_ALREADY:
+                        if (bg_last_prepared > 0) {
+                            snprintf(msg, sizeof(msg), L("Ya está activo. Juegos de memoria extendida listos: %d"),
+                                     bg_last_prepared);
+                            set_status(msg);
+                        } else {
+                            set_status("Ya está activo. SELECT + B lo cierra");
+                        }
+                        break;
                     case BG_NO_MODULE: set_status("Esta versión no trae el modo segundo plano"); break;
                     case BG_NO_LUMA: set_status("El segundo plano necesita Luma3DS"); break;
                     case BG_WRITE_FAILED: set_status("No se pudo copiar el módulo a la SD"); break;

@@ -215,6 +215,8 @@ static const char* const s_pairs[][2] = {
     {"SELECT + A: pausa - X: siguiente - Y: anterior - B: salir", "SELECT + A: pause - X: next - Y: previous - B: quit"},
     {"Segundo plano activo: sal con HOME y abre un juego", "Background mode on: press HOME and open a game"},
     {"Ya está activo. SELECT + B lo cierra", "Already running. SELECT + B closes it"},
+    {"Segundo plano activo. Juegos de memoria extendida listos: %d", "Background mode on. Extended-memory games ready: %d"},
+    {"Ya está activo. Juegos de memoria extendida listos: %d", "Already running. Extended-memory games ready: %d"},
     {"Esta versión no trae el modo segundo plano", "This build doesn't include background mode"},
     {"El segundo plano necesita Luma3DS", "Background mode needs Luma3DS"},
     {"No se pudo copiar el módulo a la SD", "Couldn't copy the module to the SD card"},

@@ -25,4 +25,9 @@ bool bg_running(void);
 // Instala (si hace falta) y lanza el módulo. `code` recibe el código de error del sistema.
 BgResult bg_start(unsigned long* code);
 
+// Juegos de memoria extendida que quedaron preparados en el último bg_start (en Old
+// 3DS/2DS reinician la consola: el módulo se agrega como dependencia para que vuelva
+// con ellos). -1 si no se pudo consultar al sistema.
+extern int bg_last_prepared;
+
 #endif // BG_H
