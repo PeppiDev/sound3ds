@@ -19,6 +19,8 @@
 #define BG_SERVICE  "s3ds:bg"
 #define BG_ACTIVE   BG_DIR "/active"      // lo crea Sound3DS al activar; sin él, no se toca nada
 #define BG_STATE    BG_DIR "/state.txt"   // canción y posición, para retomar tras un reinicio
+#define BG_GAMES    BG_DIR "/games.txt"   // títulos con exheader.bin puesto por Sound3DS
+#define EARLY_EXIT_MS 10000
 #define STATE_SAVE_MS 10000
 // El módulo también arranca con el menú HOME en cada inicio de la consola. Solo retoma si
 // el estado es reciente (reinicio por un juego de memoria extendida); si es viejo, fue un
@@ -365,6 +367,48 @@ static void service_audio(void) {
     fill_until(target);
 }
 
+// Quita los exheader.bin que puso Sound3DS (menú HOME y juegos; ver source/bg.c): solo
+// deben existir mientras el segundo plano está activo. Sound3DS los vuelve a poner al
+// iniciarlo. Solo se tocan los anotados en games.txt.
+static void remove_patches(void) {
+    FILE* f = fopen(BG_GAMES, "r");
+    if (!f) return;
+    char line[32], path[80];
+    int removed = 0, failed = 0;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long tid = strtoull(line, NULL, 16);
+        if (!tid) continue;
+        snprintf(path, sizeof(path), "sdmc:/luma/titles/%016llX/exheader.bin", tid);
+        FILE* e = fopen(path, "rb");
+        if (!e) continue;
+        fclose(e);
+        if (remove(path) == 0) removed++;
+        else failed++;
+    }
+    fclose(f);
+    if (!failed) remove(BG_GAMES);   // si alguno falló, la lista sirve para reintentar
+    blog("parches quitados: %d, fallidos: %d", removed, failed);
+}
+
+static bool active_exists(void) {
+    FILE* f = fopen(BG_ACTIVE, "r");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
+// No cerrarse apenas arranca: el pm de Luma pone en marcha el módulo y recién después
+// anota sus dependencias (launch.c, loadWithDependencies). Si el proceso termina en ese
+// intervalo, pm escribe en un registro ya liberado y descuadra las cuentas de uso.
+// Devuelve true si mientras tanto el usuario activó el segundo plano.
+static bool idle_before_exit(void) {
+    for (int i = 0; i < EARLY_EXIT_MS / 250; i++) {
+        svcSleepThread(250 * 1000000LL);
+        if (active_exists()) return true;
+    }
+    return false;
+}
+
 int main(void) {
     // El registro se conserva entre arranques (para ver qué pasó al abrir un juego); si
     // creció mucho, se empieza de nuevo
@@ -376,12 +420,11 @@ int main(void) {
         if (size > 48 * 1024) remove(BG_LOG);
     }
     // Arrancó solo junto con un juego preparado, pero el usuario no activó el segundo plano
-    FILE* active = fopen(BG_ACTIVE, "r");
-    if (!active) {
-        blog("Sound3DS BG: arranque sin 'active', salgo");
-        return 0;
+    if (!active_exists()) {
+        blog("Sound3DS BG: arranque sin 'active', salgo en %d s", EARLY_EXIT_MS / 1000);
+        remove_patches();
+        if (!idle_before_exit()) return 0;
     }
-    fclose(active);
 
     // Estado viejo: la consola se apagó con el segundo plano activo. No tocar solo.
     {
@@ -398,7 +441,8 @@ int main(void) {
                      n == 3 && now >= at ? (unsigned long long)((now - at) / 1000) : 0ULL);
                 remove(BG_STATE);
                 remove(BG_ACTIVE);
-                return 0;
+                remove_patches();
+                if (!idle_before_exit()) return 0;
             }
         }
     }
@@ -517,6 +561,7 @@ int main(void) {
         // Salida pedida: la próxima vez se empieza de cero y no se arranca solo
         remove(BG_STATE);
         remove(BG_ACTIVE);
+        remove_patches();
     } else {
         state_save();
     }

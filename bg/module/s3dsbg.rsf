@@ -168,5 +168,6 @@ SystemControlInfo:
   RemasterVersion: 0
   StackSize: 0x4000
   Dependency:
+    # hid no va aquí a propósito: el menú HOME y las apps ya lo mantienen vivo, y como
+    # dependencia pm le descontaría un uso cada vez que este módulo se cierra
     csnd: 0x0004013000002702
-    hid: 0x0004013000001d02

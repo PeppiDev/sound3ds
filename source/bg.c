@@ -409,6 +409,7 @@ BgResult bg_start(unsigned long* code) {
     Result rc = svcControlService(SERVICEOP_STEAL_CLIENT_SESSION, &pm, "pm:app");
     dlog("bg: sesion pm:app 0x%08lX", (unsigned long)rc);
     if (R_FAILED(rc) || !pm) {
+        remove(BG_DIR "/active");
         if (code) *code = (unsigned long)rc;
         return BG_LAUNCH_FAILED;
     }
@@ -425,6 +426,7 @@ BgResult bg_start(unsigned long* code) {
     svcCloseHandle(pm);
     dlog("bg: LaunchTitle 0x%08lX", (unsigned long)rc);
     if (R_FAILED(rc)) {
+        remove(BG_DIR "/active");   // que no arranque solo más tarde
         if (code) *code = (unsigned long)rc;
         return BG_LAUNCH_FAILED;
     }
