@@ -33,6 +33,7 @@
 #define CHUNK_FRAMES  4096
 #define MAX_TRACKS    64
 #define TICK_MS       20
+#define TICK_FAST_MS  5
 #define PREFILL_FRAMES 16384           // lo que se carga antes de arrancar (~0,5 s): el resto, de a poco
 #define FILL_PER_TICK  4096            // tope de lectura por vuelta, para no acaparar la SD
 #define RESYNC_MIN_MS  1500            // no resincronizar más seguido que esto
@@ -174,8 +175,10 @@ static u64 played_frames(void) {
 }
 
 static void stop_channels(void) {
-    CSND_SetPlayState((u32)s_chn[0], 0);
-    CSND_SetPlayState((u32)s_chn[1], 0);
+    // SetPlayStateR detiene y limpia el canal. SetPlayState(0) solo lo pausa: queda
+    // cargado, y alguien más podía reanudarlo después de cerrar el módulo.
+    CSND_SetPlayStateR((u32)s_chn[0], 0);
+    CSND_SetPlayStateR((u32)s_chn[1], 0);
     csndExecCmds(true);
     s_running = false;
 }
@@ -211,6 +214,20 @@ static void fill_until(u64 target) {
     }
 }
 
+// Pone a sonar los dos canales desde el cuadro `at` del anillo. El primer bloque va de
+// ahí al final del anillo y el segundo (el que se repite) es el anillo completo.
+static void launch_channels(u32 at) {
+    at &= ~15u;
+    u32 flags = SOUND_FORMAT_16BIT | SOUND_REPEAT | SOUND_ENABLE | (s_timer << 16);
+    u32 bytes = RING_FRAMES * sizeof(s16), skip = at * sizeof(s16);
+    for (int c = 0; c < 2; c++) {
+        u32 vol = CSND_VOL(1.0f, c ? 1.0f : -1.0f);
+        CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[c]), s_ring_pa[c] + skip, s_ring_pa[c], bytes - skip, vol, vol);
+        if (skip) CSND_SetBlock((u32)s_chn[c], 1, s_ring_pa[c], bytes);
+    }
+    csndExecCmds(true);
+}
+
 static void start_channels(void) {
     s_timer = CSND_TIMER(s_rate);
     if (s_timer < 0x42) s_timer = 0x42;
@@ -222,11 +239,7 @@ static void start_channels(void) {
     memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
     svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
     fill_until(PREFILL_FRAMES);
-    u32 flags = SOUND_FORMAT_16BIT | SOUND_REPEAT | SOUND_ENABLE | (s_timer << 16);
-    u32 bytes = RING_FRAMES * sizeof(s16);
-    CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[0]), s_ring_pa[0], s_ring_pa[0], bytes, CSND_VOL(1.0f, -1.0f), CSND_VOL(1.0f, -1.0f));
-    CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[1]), s_ring_pa[1], s_ring_pa[1], bytes, CSND_VOL(1.0f, 1.0f), CSND_VOL(1.0f, 1.0f));
-    csndExecCmds(true);
+    launch_channels(0);
     s_start_tick = svcGetSystemTick();
     s_running = true;
 }
@@ -329,22 +342,30 @@ static void resync(void) {
     s_resyncs++;
 }
 
-// El sistema puede detener los canales por su cuenta (en el arranque de un juego de
-// memoria extendida el módulo decía estar tocando y no se oía nada). Se le pregunta a
-// CSND si de verdad siguen activos y, si no, se retoma.
-static u32 s_revived = 0;
+// Dentro de Smash algo detiene los canales (cualquiera que se use) una y otra vez. El
+// audio sigue en el anillo y el reloj sigue corriendo: basta con relanzarlos en el punto
+// que toca, sin leer la SD ni tocar la memoria.
+static u32 s_revived = 0;                               // en total
+static u32 s_life_n = 0, s_life_min = 0, s_life_max = 0, s_life_sum = 0;   // desde el último informe (ms)
+static u64 s_alive_since = 0, s_last_stop = 0;
 
 static void check_channels(void) {
-    if (!s_running) return;
-    u8 a = 1, b = 1;
-    Result ra = csndIsPlaying((u32)s_chn[0], &a);
-    Result rb = csndIsPlaying((u32)s_chn[1], &b);
-    if (R_FAILED(ra) || R_FAILED(rb)) return;
+    if (!s_running) { s_alive_since = 0; return; }
+    u64 now = osGetTime();
+    if (!s_alive_since) s_alive_since = now;
+    if (R_FAILED(CSND_UpdateInfo(true))) return;
+    u8 a = csndGetChnInfo((u32)s_chn[0])->active, b = csndGetChnInfo((u32)s_chn[1])->active;
     if (a && b) return;
-    if (s_revived < 20 || (s_revived % 50) == 0)
-        blog("canales detenidos por el sistema (%d,%d): retomo (%lu)", (int)a, (int)b, (unsigned long)s_revived);
+    launch_channels((u32)(played_frames() % RING_FRAMES));
+    // Cuánto alcanzó a sonar desde el lanzamiento anterior: dice cada cuánto los detienen
+    u32 life = (u32)(now - s_alive_since);
+    if (!s_life_n || life < s_life_min) s_life_min = life;
+    if (life > s_life_max) s_life_max = life;
+    s_life_sum += life;
+    s_life_n++;
     s_revived++;
-    resync();
+    s_alive_since = s_last_stop = now;
+    if (s_revived <= 8) blog("canales detenidos (%d,%d) tras %lu ms: relanzo", (int)a, (int)b, (unsigned long)life);
 }
 
 static void service_audio(void) {
@@ -492,12 +513,13 @@ int main(void) {
     blog("canciones: %d", s_track_count);
     if (!state_resume() && !play_track(0)) blog("nada que tocar en %s", BG_DIR);
 
-    u64 last = osGetTime(), last_report = last, last_state = last, last_check = last, last_active = last;
+    u64 last = osGetTime(), last_report = last, last_state = last, last_active = last;
     bool user_quit = false;
     u32 prev_keys = 0;
     bool quit = false;
     while (!quit) {
-        svcSleepThread(TICK_MS * 1000000LL);
+        // Si los están deteniendo, mirar más seguido para que el corte sea corto
+        svcSleepThread((osGetTime() - s_last_stop < 3000 ? TICK_FAST_MS : TICK_MS) * 1000000LL);
 
         // Aviso de apagado del sistema
         if (notif && svcWaitSynchronization(notif, 0) == 0) {
@@ -531,10 +553,7 @@ int main(void) {
             else if (down & KEY_B) quit = user_quit = true;
         }
 
-        if (now - last_check >= 500) {
-            check_channels();
-            last_check = now;
-        }
+        check_channels();
         service_audio();
 
         if (s_running && now - last_state >= STATE_SAVE_MS) {
@@ -549,9 +568,12 @@ int main(void) {
                 u8 st = 0;
                 if (R_SUCCEEDED(csndIsPlaying((u32)c, &st)) && st) mask |= BIT(c);
             }
-            blog("estado: pista %d cuadro %lu resinc=%lu revividos=%lu hueco_max=%lu ms activos=%08lX", s_track + 1,
-                 (unsigned long)current_frame(), (unsigned long)s_resyncs, (unsigned long)s_revived,
-                 (unsigned long)s_max_gap_ms, (unsigned long)mask);
+            blog("estado: pista %d cuadro %lu resinc=%lu hueco_max=%lu ms activos=%08lX", s_track + 1,
+                 (unsigned long)current_frame(), (unsigned long)s_resyncs, (unsigned long)s_max_gap_ms, (unsigned long)mask);
+            if (s_life_n)
+                blog("detenidos %lu veces; duraron min=%lu media=%lu max=%lu ms", (unsigned long)s_life_n,
+                     (unsigned long)s_life_min, (unsigned long)(s_life_sum / s_life_n), (unsigned long)s_life_max);
+            s_life_n = s_life_min = s_life_max = s_life_sum = 0;
             s_max_gap_ms = 0;
             last_report = now;
         }
