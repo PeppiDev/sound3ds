@@ -402,7 +402,11 @@ BgResult bg_start(unsigned long* code) {
     // (el módulo lo recorta solo): ahí queda lo que pasó al abrir un juego.
     remove(BG_DIR "/state.txt");
     FILE* flag = fopen(BG_DIR "/active", "w");
-    if (flag) fclose(flag);
+    if (flag) {
+        // La hora le dice al módulo si se activó recién (ver RESUME_MAX_MS en bg/module)
+        fprintf(flag, "%llu\n", (unsigned long long)osGetTime());
+        fclose(flag);
+    }
 
     // pm:app no está en la lista de servicios de una app normal: Luma deja tomar una sesión
     Handle pm = 0;

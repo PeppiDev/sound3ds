@@ -34,6 +34,7 @@
 #define MAX_TRACKS    64
 #define TICK_MS       20
 #define TICK_FAST_MS  5
+#define INFO_SETTLE_MS 15
 #define PREFILL_FRAMES 16384           // lo que se carga antes de arrancar (~0,5 s): el resto, de a poco
 #define FILL_PER_TICK  4096            // tope de lectura por vuelta, para no acaparar la SD
 #define RESYNC_MIN_MS  1500            // no resincronizar más seguido que esto
@@ -169,6 +170,17 @@ static u32 s_base_frame = 0;    // cuadro del archivo que corresponde a written 
 static bool s_eof = false;
 static s16 s_chunk[CHUNK_FRAMES * 2];
 
+// NUNCA csndExecCmds(true), CSND_UpdateInfo(true) ni csndIsPlaying: esperan con un bucle
+// vacío a que el módulo csnd marque el comando. Los dos corren en el núcleo 1 y este tiene
+// más prioridad, así que si csnd aún no terminó, el bucle no lo deja correr y se cuelga la
+// consola. Aquí se envían sin esperar y el estado se lee en una vuelta posterior.
+static bool chn_active(int c) { return csndGetChnInfo((u32)c)->active != 0; }
+
+static void refresh_info_blocking(void) {
+    CSND_UpdateInfo(false);
+    svcSleepThread(20 * 1000000LL);   // cede el núcleo para que csnd lo procese
+}
+
 static u64 played_frames(void) {
     if (!s_running) return 0;
     return (svcGetSystemTick() - s_start_tick) / (4ULL * s_timer);
@@ -179,7 +191,7 @@ static void stop_channels(void) {
     // cargado, y alguien más podía reanudarlo después de cerrar el módulo.
     CSND_SetPlayStateR((u32)s_chn[0], 0);
     CSND_SetPlayStateR((u32)s_chn[1], 0);
-    csndExecCmds(true);
+    csndExecCmds(false);
     s_running = false;
 }
 
@@ -216,6 +228,9 @@ static void fill_until(u64 target) {
 
 // Pone a sonar los dos canales desde el cuadro `at` del anillo. El primer bloque va de
 // ahí al final del anillo y el segundo (el que se repite) es el anillo completo.
+static u64 s_launched_at = 0;
+static bool s_info_asked = false;
+
 static void launch_channels(u32 at) {
     at &= ~15u;
     u32 flags = SOUND_FORMAT_16BIT | SOUND_REPEAT | SOUND_ENABLE | (s_timer << 16);
@@ -225,7 +240,9 @@ static void launch_channels(u32 at) {
         CSND_SetChnRegs(flags | SOUND_CHANNEL(s_chn[c]), s_ring_pa[c] + skip, s_ring_pa[c], bytes - skip, vol, vol);
         if (skip) CSND_SetBlock((u32)s_chn[c], 1, s_ring_pa[c], bytes);
     }
-    csndExecCmds(true);
+    csndExecCmds(false);
+    s_launched_at = osGetTime();
+    s_info_asked = false;
 }
 
 static void start_channels(void) {
@@ -353,9 +370,13 @@ static void check_channels(void) {
     if (!s_running) { s_alive_since = 0; return; }
     u64 now = osGetTime();
     if (!s_alive_since) s_alive_since = now;
-    if (R_FAILED(CSND_UpdateInfo(true))) return;
-    u8 a = csndGetChnInfo((u32)s_chn[0])->active, b = csndGetChnInfo((u32)s_chn[1])->active;
-    if (a && b) return;
+    // Se lee lo pedido en la vuelta anterior. Tras lanzar los canales, esperar un poco: lo
+    // que haya en memoria todavía es de antes.
+    bool fresh = s_info_asked && now - s_launched_at >= INFO_SETTLE_MS;
+    bool a = chn_active(s_chn[0]), b = chn_active(s_chn[1]);
+    CSND_UpdateInfo(false);
+    s_info_asked = true;
+    if (!fresh || (a && b)) return;
     launch_channels((u32)(played_frames() % RING_FRAMES));
     // Cuánto alcanzó a sonar desde el lanzamiento anterior: dice cada cuánto los detienen
     u32 life = (u32)(now - s_alive_since);
@@ -448,23 +469,28 @@ int main(void) {
     }
 
     // Estado viejo: la consola se apagó con el segundo plano activo. No tocar solo.
+    // El estado lo guarda el módulo; si aún no hay, vale la hora que la app deja en 'active'
+    // (si el módulo se colgó antes de guardar, no debe volver a arrancar al encender).
     {
-        FILE* sf = fopen(BG_STATE, "r");
-        if (sf) {
-            unsigned long fr = 0;
-            int pa = 0;
-            unsigned long long at = 0;
-            int n = fscanf(sf, "%lu %d %llu", &fr, &pa, &at);
-            fclose(sf);
-            u64 now = osGetTime();
-            if (n != 3 || now < at || now - at > RESUME_MAX_MS) {
-                blog("Sound3DS BG: arranque en frio (estado de hace %llu s), me desactivo",
-                     n == 3 && now >= at ? (unsigned long long)((now - at) / 1000) : 0ULL);
-                remove(BG_STATE);
-                remove(BG_ACTIVE);
-                remove_patches();
-                if (!idle_before_exit()) return 0;
-            }
+        unsigned long fr = 0;
+        int pa = 0;
+        unsigned long long at = 0;
+        bool have = false;
+        FILE* f = fopen(BG_STATE, "r");
+        if (f) {
+            have = fscanf(f, "%lu %d %llu", &fr, &pa, &at) == 3;
+            fclose(f);
+        } else if ((f = fopen(BG_ACTIVE, "r"))) {
+            have = fscanf(f, "%llu", &at) == 1;
+            fclose(f);
+        }
+        u64 now = osGetTime();
+        if (!have || now < at || now - at > RESUME_MAX_MS) {
+            blog("Sound3DS BG: arranque en frio, me desactivo");
+            remove(BG_STATE);
+            remove(BG_ACTIVE);
+            remove_patches();
+            if (!idle_before_exit()) return 0;
         }
     }
 
@@ -564,10 +590,8 @@ int main(void) {
         if (now - last_report >= 20000) {
             // Qué canales de CSND están sonando (los nuestros y los de cualquier otro)
             u32 mask = 0;
-            for (int c = 0; c < CSND_NUM_CHANNELS; c++) {
-                u8 st = 0;
-                if (R_SUCCEEDED(csndIsPlaying((u32)c, &st)) && st) mask |= BIT(c);
-            }
+            for (int c = 0; c < CSND_NUM_CHANNELS; c++)
+                if ((csndChannels & BIT(c)) && chn_active(c)) mask |= BIT(c);
             blog("estado: pista %d cuadro %lu resinc=%lu hueco_max=%lu ms activos=%08lX", s_track + 1,
                  (unsigned long)current_frame(), (unsigned long)s_resyncs, (unsigned long)s_max_gap_ms, (unsigned long)mask);
             if (s_life_n)
@@ -593,10 +617,9 @@ int main(void) {
     svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
     for (int tries = 0; tries < 5; tries++) {
         stop_channels();
-        svcSleepThread(60 * 1000000LL);
-        u8 a = 0, b = 0;
-        csndIsPlaying((u32)s_chn[0], &a);
-        csndIsPlaying((u32)s_chn[1], &b);
+        svcSleepThread(40 * 1000000LL);
+        refresh_info_blocking();
+        bool a = chn_active(s_chn[0]), b = chn_active(s_chn[1]);
         if (!a && !b) break;
         blog("al cerrar: canales aun activos (%d,%d), intento %d", (int)a, (int)b, tries + 1);
     }
