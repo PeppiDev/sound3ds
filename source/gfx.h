@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include "theme.h"
 #include "game.h"
+#include "lyrics.h"
 
 #define SCREEN_TOP_W    400
 #define SCREEN_TOP_H    240
@@ -141,6 +142,16 @@ typedef struct {
     bool is_live;        // radio en vivo: sin duración ni barra para adelantar
 } PlaybackViewModel;
 
+// Letra de lo que suena, en el lugar de la lista (pantalla de abajo)
+#define LYRICS_AREA_Y 42
+#define LYRICS_AREA_H 103
+typedef struct {
+    const Lyrics* ly;        // NULL: no hay (o se está leyendo)
+    uint32_t generation;     // cambia con cada letra
+    bool loading;
+    bool has_song;           // suena una canción local
+} LyricsViewModel;
+
 typedef struct {
     char query[64];
     char placeholder[32];    // texto de la barra cuando no hay consulta
@@ -156,6 +167,8 @@ typedef struct {
     bool result_saved[MAX_LIST_ITEMS];   // ya descargada en la SD
     char result_badge[MAX_LIST_ITEMS][8];  // dato corto a la derecha (canciones de una playlist)
     bool show_download;      // botón de descarga (solo SoundCloud)
+    bool lyrics_btn;         // Local: lo que suena tiene letra (botón junto a la barra)
+    const LyricsViewModel* lyrics;   // letra abierta, o NULL
     bool show_playlist_btn;  // Local: botón para agregar a una playlist propia (en el lugar del de descarga)
     bool download_active;    // hay una descarga en curso
     int download_percent;
@@ -308,6 +321,9 @@ void gfx_render_top(const PlaybackViewModel* playback, const uint8_t bands[16], 
 
 // Pantalla inferior del reproductor (búsqueda, lista, controles, tema, paginador y volver)
 // game_on resalta el botón del minijuego mientras se muestra arriba
+// Desplaza la letra a mano (píxeles). now: sin animación (arrastrando con el lápiz)
+void gfx_lyrics_scroll(float dy, bool now);
+
 void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel* search, bool game_on,
                        bool touch_down, int touch_x, int touch_y);
 

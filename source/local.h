@@ -74,6 +74,9 @@ typedef struct {
     uint32_t skip;      // muestras a descartar al inicio
     uint64_t total;     // muestras de la pista (0 = desconocido)
     int rate;           // frecuencia (0 = no se pudo leer)
+    long toc_base;      // MP3 de bitrate variable: dónde empieza lo que mide toc
+    uint8_t toc[100];   // toc[i]: fracción de los bytes (de 256) al i % del tiempo
+    bool has_toc;
 } LocalLayout;
 void local_stream_layout(FILE* f, bool aac, LocalLayout* out);
 

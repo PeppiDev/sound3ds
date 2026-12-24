@@ -1,4 +1,5 @@
 #include "gfx.h"
+#include "debuglog.h"
 #include "playlists.h"
 #include "audio.h"
 #include "library.h"
@@ -610,6 +611,15 @@ static void icon_check(float cx, float cy, float size, u32 color) {
 }
 
 // Corchea: cabeza, plica y bandera
+// Micrófono (letra de la canción)
+static void icon_mic(float cx, float cy, float size, u32 color) {
+    float k = size / 16.0f;
+    fill_round_rect(cx - 3 * k, cy - 8 * k, 6 * k, 10 * k, 3 * k, ICON_Z, color);
+    draw_arc(cx, cy - 1 * k, 5.5f * k, 0.0f, 3.1416f, 1.5f * k, color);
+    draw_line(cx, cy + 4.5f * k, cx, cy + 7.5f * k, 1.6f * k, color);
+    draw_line(cx - 3 * k, cy + 7.5f * k, cx + 3 * k, cy + 7.5f * k, 1.6f * k, color);
+}
+
 static void icon_note(float x, float y, float size, u32 color) {
     fill_ellipse(x, y, size * 0.3f, size * 0.22f, ICON_Z, color);
     draw_line(x + size * 0.26f, y, x + size * 0.26f, y - size * 0.85f, size * 0.12f, color);
@@ -1133,13 +1143,163 @@ void gfx_render_top(const PlaybackViewModel* playback, const uint8_t bands[16], 
     draw_visualizer(22.0f, 222.0f, SCREEN_TOP_W - 44.0f, 60.0f, bands, peaks, theme);
 }
 
-void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel* search, bool game_on,
-                       bool touch_down, int touch_x, int touch_y) {
-    const UITheme* theme = theme_get_current();
+// --- Letra de la canción ---------------------------------------------------------
 
-    C2D_TargetClear(s_gfx.bottomTarget, theme->bg_bottom);
-    C2D_SceneBegin(s_gfx.bottomTarget);
+#define LY_ROW_H    17.0f
+#define LY_SCALE    0.48f
+#define LY_MAX_ROWS 3000
+#define LY_MANUAL_MS 4000   // tras moverla a mano, cuánto tarda en volver a seguir la canción
 
+typedef struct { uint16_t line, off, len; float w; } LyricRow;
+static LyricRow s_ly_rows[LY_MAX_ROWS];
+static int s_ly_row_n = 0;
+static uint32_t s_ly_gen = 0;
+static bool s_ly_synced = false;
+static float s_ly_scroll = 0, s_ly_target = 0;
+static u64 s_ly_manual_at = 0, s_ly_last = 0;
+
+static void ly_add_row(int line, size_t off, size_t len, float w) {
+    if (s_ly_row_n >= LY_MAX_ROWS || off > 0xFFFF || len > 0xFFFF) return;
+    s_ly_rows[s_ly_row_n++] = (LyricRow){ (uint16_t)line, (uint16_t)off, (uint16_t)len, w };
+}
+
+// Parte cada línea en las filas que hagan falta, por palabras (o por letra si no hay espacios,
+// como en japonés). Se hace una vez por letra.
+static void ly_layout(const Lyrics* ly) {
+    const float max_w = SCREEN_BOT_W - 44;
+    s_ly_row_n = 0;
+    for (int i = 0; ly && i < ly->count; i++) {
+        const char* s = ly->lines[i].text;
+        C2D_Font f = pick_font(s);
+        size_t start = 0, pos = 0, brk = 0;   // brk: tras el último espacio de la fila
+        float w = 0, brk_w = 0, brk_end_w = 0;   // ancho hasta brk, con y sin ese espacio
+        while (s[pos]) {
+            uint32_t cp;
+            ssize_t units = decode_utf8(&cp, (const uint8_t*)s + pos);
+            if (units <= 0) break;
+            float cw = char_width(f, cp) * LY_SCALE;
+            if (w + cw > max_w && pos > start && cp != ' ') {
+                if (brk > start) {
+                    ly_add_row(i, start, brk - start - 1, brk_end_w);
+                    start = brk;
+                    w -= brk_w;
+                } else {
+                    ly_add_row(i, start, pos - start, w);
+                    start = pos;
+                    w = 0;
+                }
+                brk = start;
+            }
+            pos += (size_t)units;
+            if (cp == ' ') { brk_end_w = w; brk = pos; brk_w = w + cw; }
+            w += cw;
+        }
+        ly_add_row(i, start, pos - start, w);
+    }
+}
+
+// Filas [a, b) de una línea
+static void ly_line_rows(int line, int* a, int* b) {
+    int lo = 0, hi = s_ly_row_n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (s_ly_rows[mid].line < line) lo = mid + 1;
+        else hi = mid;
+    }
+    *a = *b = lo;
+    while (*b < s_ly_row_n && s_ly_rows[*b].line == line) (*b)++;
+}
+
+static float ly_clamp(float y) {
+    float total = s_ly_row_n * LY_ROW_H;
+    float lo = s_ly_synced ? -LYRICS_AREA_H / 2.0f + LY_ROW_H / 2 : 0.0f;
+    float hi = s_ly_synced ? total - LYRICS_AREA_H / 2.0f - LY_ROW_H / 2 : total - LYRICS_AREA_H + 20;
+    if (hi < lo) hi = lo;
+    return y < lo ? lo : (y > hi ? hi : y);
+}
+
+void gfx_lyrics_scroll(float dy, bool now) {
+    s_ly_target = ly_clamp((now ? s_ly_scroll : s_ly_target) + dy);
+    if (now) s_ly_scroll = s_ly_target;
+    s_ly_manual_at = osGetTime();
+}
+
+static void draw_lyrics(const PlaybackViewModel* playback, const LyricsViewModel* vm, bool touch_down, int touch_x,
+                        int touch_y, const UITheme* theme) {
+    // Cabecera: tocarla (o B) vuelve a la lista
+    bool active = touch_down && touch_x >= SEARCH_BAR_X && touch_y >= SEARCH_BAR_Y && touch_y <= SEARCH_BAR_Y + SEARCH_BAR_H;
+    fill_round_rect(SEARCH_BAR_X, SEARCH_BAR_Y, BACK_CHIP_W, SEARCH_BAR_H, 7, 0.5f,
+                    active ? theme->accent_active : theme->control_btn_bg);
+    icon_chevron(SEARCH_BAR_X + BACK_CHIP_W / 2.0f - 1, SEARCH_BAR_Y + SEARCH_BAR_H / 2.0f, 12, false, theme->control_icon);
+    icon_mic(SEARCH_BAR_X + BACK_CHIP_W + 16, SEARCH_BAR_Y + SEARCH_BAR_H / 2.0f, 16, theme->accent);
+    draw_text_fit(SEARCH_BAR_X + BACK_CHIP_W + 30, 14, 0.45f, theme->text_primary,
+                  vm->has_song ? playback->title : "Letra", SCREEN_BOT_W - 100);
+
+    fill_round_rect(10, LYRICS_AREA_Y, SCREEN_BOT_W - 20, LYRICS_AREA_H, 8, 0.45f, theme->panel_bg);
+    u64 now = osGetTime();
+    const Lyrics* ly = vm->ly;
+    int cur = lyrics_line_at(ly, playback->elapsed_ms);
+    if (vm->generation != s_ly_gen) {
+        s_ly_gen = vm->generation;
+        s_ly_synced = ly && ly->synced;
+        u64 t = osGetTime();
+        ly_layout(ly);
+        if (ly) dlog("letra: %d filas en %lu ms", s_ly_row_n, (unsigned long)(osGetTime() - t));
+        s_ly_manual_at = 0;
+        s_ly_last = 0;
+        s_ly_scroll = s_ly_target = ly_clamp(0);
+    }
+    if (!ly) {
+        const char* msg = !vm->has_song ? "Reproduce una canción de Local para ver su letra"
+                        : vm->loading ? "Leyendo la letra..." : "Esta canción no tiene letra";
+        draw_text_centered(SCREEN_BOT_W / 2.0f, LYRICS_AREA_Y + LYRICS_AREA_H / 2.0f - 7, 0.42f, theme->text_muted, msg);
+        return;
+    }
+
+    int ra = 0, rb = 0;
+    if (cur >= 0) ly_line_rows(cur, &ra, &rb);
+    if (s_ly_synced && now - s_ly_manual_at > LY_MANUAL_MS)
+        s_ly_target = ly_clamp((cur >= 0 ? (ra + rb) / 2.0f : 0.5f) * LY_ROW_H - LYRICS_AREA_H / 2.0f);
+    // Recién abierta o tras un rato sin dibujarse: directo a su lugar
+    float dt = s_ly_last ? (float)(now - s_ly_last) / 1000.0f : 1.0f;
+    s_ly_last = now;
+    float k = dt * 9.0f;
+    s_ly_scroll += (s_ly_target - s_ly_scroll) * (k > 1.0f ? 1.0f : k);
+
+    const float top = LYRICS_AREA_Y, bottom = LYRICS_AREA_Y + LYRICS_AREA_H;
+    const float pad = s_ly_synced ? 0 : 10;
+    int first = (int)((s_ly_scroll - pad) / LY_ROW_H) - 1;
+    if (first < 0) first = 0;
+    for (int r = first; r < s_ly_row_n; r++) {
+        float y = top + pad + r * LY_ROW_H - s_ly_scroll;
+        if (y + LY_ROW_H > bottom) break;
+        if (y < top) continue;
+        const LyricRow* row = &s_ly_rows[r];
+        if (row->len == 0) continue;
+        // Se desvanece al acercarse a los bordes (no hay recorte de pantalla)
+        float edge = y - top < bottom - y - LY_ROW_H ? y - top : bottom - y - LY_ROW_H;
+        u8 alpha = edge >= 10 ? 255 : (u8)(55 + edge * 20);
+        const char* line = ly->lines[row->line].text;
+        char buf[256];
+        size_t len = row->len < sizeof(buf) ? row->len : sizeof(buf) - 1;
+        memcpy(buf, line + row->off, len);
+        buf[len] = 0;
+        bool on = s_ly_synced && row->line == cur;
+        u32 color = !s_ly_synced ? theme->text_primary : on ? theme->accent : theme->text_secondary;
+        // Sin pasar por la traducción: es texto de la canción
+        draw_str((SCREEN_BOT_W - row->w) / 2.0f, y + 1, 0.55f, LY_SCALE, with_alpha(color, alpha), buf, pick_font(line));
+    }
+    // Sin tiempos: barra que muestra por dónde va
+    float total = s_ly_row_n * LY_ROW_H + 20;
+    if (!s_ly_synced && total > LYRICS_AREA_H) {
+        float h = LYRICS_AREA_H * LYRICS_AREA_H / total, travel = LYRICS_AREA_H - 12 - (h < 12 ? 12 : h);
+        fill_round_rect(SCREEN_BOT_W - 16, top + 6 + travel * s_ly_scroll / (total - LYRICS_AREA_H), 3, h < 12 ? 12 : h, 1.5f, 0.5f,
+                        theme->accent);
+    }
+}
+
+// Cabecera, pestañas y lista de canciones
+static void draw_list_area(const SearchViewModel* search, bool touch_down, int touch_x, int touch_y, const UITheme* theme) {
     // 1. Cabecera: playlist abierta (volver + nombre + descargar todo) o barra de búsqueda
     if (search->playlist_header) {
         bool back_active = touch_down && touch_x >= SEARCH_BAR_X && touch_x <= SEARCH_BAR_X + BACK_CHIP_W &&
@@ -1180,7 +1340,8 @@ void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel*
         if (info_w > 0)
             draw_text(SCREEN_BOT_W - 16 - info_w + 8, 15, 0.38f, theme->text_muted, search->header_info);
     } else {
-        float bar_w = search->show_selector ? SEARCH_BAR_SEL_W : SCREEN_BOT_W - 20;
+        float bar_w = search->show_selector ? SEARCH_BAR_SEL_W : search->lyrics_btn ? KIND_BTN_X1 - 6 - SEARCH_BAR_X
+                                                                                  : SCREEN_BOT_W - 20;
         fill_round_rect(SEARCH_BAR_X, SEARCH_BAR_Y, bar_w, SEARCH_BAR_H, 8, 0.5f, theme->panel_border);
         fill_round_rect(SEARCH_BAR_X + 1, SEARCH_BAR_Y + 1, bar_w - 2, SEARCH_BAR_H - 2, 7, 0.5f, theme->panel_bg);
 
@@ -1193,6 +1354,14 @@ void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel*
             draw_text_fit(50, 14, 0.45f, theme->text_primary, search->query, bar_w - 50);
         } else {
             draw_text(50, 14, 0.45f, theme->text_muted, search->placeholder[0] ? search->placeholder : "search");
+        }
+
+        if (search->lyrics_btn) {
+            bool pressed = touch_down && touch_x >= KIND_BTN_X1 && touch_x <= KIND_BTN_X1 + KIND_BTN_W &&
+                           touch_y >= SEARCH_BAR_Y && touch_y <= SEARCH_BAR_Y + SEARCH_BAR_H;
+            fill_round_rect(KIND_BTN_X1, SEARCH_BAR_Y, KIND_BTN_W, SEARCH_BAR_H, 7, 0.5f,
+                            pressed ? theme->accent_active : theme->control_btn_bg);
+            icon_mic(KIND_BTN_X1 + KIND_BTN_W / 2.0f, SEARCH_BAR_Y + SEARCH_BAR_H / 2.0f, 17, theme->accent);
         }
 
         // Selector: canciones (corchea) o playlists
@@ -1305,6 +1474,18 @@ void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel*
             draw_text(16, iy + ty, 0.40f, theme->text_muted, "-");
         }
     }
+}
+
+void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel* search, bool game_on,
+                       bool touch_down, int touch_x, int touch_y) {
+    const UITheme* theme = theme_get_current();
+
+    C2D_TargetClear(s_gfx.bottomTarget, theme->bg_bottom);
+    C2D_SceneBegin(s_gfx.bottomTarget);
+
+    // 1 y 2. La lista, o la letra de lo que suena
+    if (search->lyrics) draw_lyrics(playback, search->lyrics, touch_down, touch_x, touch_y, theme);
+    else draw_list_area(search, touch_down, touch_x, touch_y, theme);
 
     // 3. Barra de progreso (Scrubber)
     float scrub_y = 152;
@@ -1411,26 +1592,28 @@ void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel*
                   playback->favorite == 1 ? gold : with_alpha(theme->control_icon, playback->favorite < 0 ? 70 : 255));
     }
 
-    // 6. Paginador de resultados
-    int pages = (search->total_results + LIST_ROWS - 1) / LIST_ROWS;
-    if (pages < 1) pages = 1;
-    bool can_prev = search->page > 0;
-    bool can_next = search->page < pages - 1;
-    bool pprev_active = touch_down && can_prev && touch_x >= PAGE_PREV_X - 18 && touch_x <= PAGE_PREV_X + 18 &&
-                        touch_y >= PAGER_Y - 14 && touch_y <= PAGER_Y + 14;
-    bool pnext_active = touch_down && can_next && touch_x >= PAGE_NEXT_X - 18 && touch_x <= PAGE_NEXT_X + 18 &&
-                        touch_y >= PAGER_Y - 14 && touch_y <= PAGER_Y + 14;
+    // 6. Paginador de resultados (con la letra abierta no hay páginas)
+    if (!search->lyrics) {
+        int pages = (search->total_results + LIST_ROWS - 1) / LIST_ROWS;
+        if (pages < 1) pages = 1;
+        bool can_prev = search->page > 0;
+        bool can_next = search->page < pages - 1;
+        bool pprev_active = touch_down && can_prev && touch_x >= PAGE_PREV_X - 18 && touch_x <= PAGE_PREV_X + 18 &&
+                            touch_y >= PAGER_Y - 14 && touch_y <= PAGER_Y + 14;
+        bool pnext_active = touch_down && can_next && touch_x >= PAGE_NEXT_X - 18 && touch_x <= PAGE_NEXT_X + 18 &&
+                            touch_y >= PAGER_Y - 14 && touch_y <= PAGER_Y + 14;
 
-    fill_circle(PAGE_PREV_X, PAGER_Y, 0.5f, PAGER_BTN_R, pprev_active ? theme->accent_active : theme->control_btn_bg);
-    icon_chevron(PAGE_PREV_X - 1, PAGER_Y, 12, false, can_prev ? theme->control_icon : with_alpha(theme->control_icon, 60));
-    fill_circle(PAGE_NEXT_X, PAGER_Y, 0.5f, PAGER_BTN_R, pnext_active ? theme->accent_active : theme->control_btn_bg);
-    icon_chevron(PAGE_NEXT_X + 1, PAGER_Y, 12, true, can_next ? theme->control_icon : with_alpha(theme->control_icon, 60));
+        fill_circle(PAGE_PREV_X, PAGER_Y, 0.5f, PAGER_BTN_R, pprev_active ? theme->accent_active : theme->control_btn_bg);
+        icon_chevron(PAGE_PREV_X - 1, PAGER_Y, 12, false, can_prev ? theme->control_icon : with_alpha(theme->control_icon, 60));
+        fill_circle(PAGE_NEXT_X, PAGER_Y, 0.5f, PAGER_BTN_R, pnext_active ? theme->accent_active : theme->control_btn_bg);
+        icon_chevron(PAGE_NEXT_X + 1, PAGER_Y, 12, true, can_next ? theme->control_icon : with_alpha(theme->control_icon, 60));
 
-    char page_label[24];
-    snprintf(page_label, sizeof(page_label), "%d / %d", search->page + 1, pages);
-    float pscale = pages >= 100 ? 0.36f : 0.45f;
-    draw_text_centered((PAGE_PREV_X + PAGE_NEXT_X) / 2.0f, PAGER_Y - 7 + (0.45f - pscale) * 14, pscale,
-                       theme->text_secondary, page_label);
+        char page_label[24];
+        snprintf(page_label, sizeof(page_label), "%d / %d", search->page + 1, pages);
+        float pscale = pages >= 100 ? 0.36f : 0.45f;
+        draw_text_centered((PAGE_PREV_X + PAGE_NEXT_X) / 2.0f, PAGER_Y - 7 + (0.45f - pscale) * 14, pscale,
+                           theme->text_secondary, page_label);
+    }
 
     // 7. Volver al menú
     bool home_active = touch_down && touch_x >= HOME_X - 16 && touch_x <= HOME_X + 16 &&

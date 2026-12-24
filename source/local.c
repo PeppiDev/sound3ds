@@ -870,6 +870,12 @@ void local_stream_layout(FILE* f, bool aac, LocalLayout* out) {
         // Trama Xing/Info: no es audio
         out->begin += (long)i + frame_len;
         int flags = buf[x + 7];
+        size_t toc = x + 8 + (flags & 1 ? 4 : 0) + (flags & 2 ? 4 : 0);
+        if ((flags & 4) && buf[x] == 'X' && toc + 100 <= n) {
+            memcpy(out->toc, buf + toc, 100);
+            out->toc_base = out->begin - frame_len;
+            out->has_toc = true;
+        }
         if (!(flags & 1)) return;
         size_t t = x + 8;
         u32 frames = (u32)buf[t] << 24 | (u32)buf[t + 1] << 16 | (u32)buf[t + 2] << 8 | buf[t + 3];
@@ -1059,7 +1065,18 @@ static void local_worker(void* arg) {
         if (first && s_local.ratio > 0.0f) {
             // Adelantar: sin recorte (la cuenta de muestras ya no sirve)
             offset = audio_start(f);
-            offset += (long)((float)(lay.end - offset) * s_local.ratio);
+            float k = s_local.ratio;
+            if (lay.has_toc) {
+                // Bitrate variable: la tabla dice en qué byte va cada momento (si no, el tiempo
+                // mostrado y la letra quedarían corridos)
+                float at = k * 100.0f;
+                int i = at > 99.0f ? 99 : (int)at;
+                float a = i > 0 ? lay.toc[i] + 0.5f : 0.0f, b = i < 99 ? lay.toc[i + 1] + 0.5f : 256.0f;
+                k = (a + (b - a) * (at - (float)i)) / 256.0f;
+                offset = lay.toc_base;
+            }
+            offset += (long)((float)(lay.end - offset) * k);
+            if (offset < lay.begin) offset = lay.begin;
         } else {
             audio_begin_track(lay.skip, lay.total);
             if (!first) dlog("gapless: encadenado (recorte %lu, %llu muestras)", (unsigned long)lay.skip,

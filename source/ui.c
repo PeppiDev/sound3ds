@@ -90,8 +90,9 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
     memset(out_event, 0, sizeof(UIEvent));
     if (mode == MODE_MENU) return ui_update_menu(kDown, touch, out_event);
 
+    bool lyrics = view && view->lyrics;   // la letra ocupa el lugar de la lista
     if (kDown & KEY_B) {
-        out_event->type = UI_ACTION_BACK;
+        out_event->type = lyrics ? UI_ACTION_LYRICS : UI_ACTION_BACK;
         return true;
     }
     // ZL / ZR (New 3DS y New 2DS XL): pestañas de la cuenta
@@ -105,7 +106,7 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
     // la cruceta recorre la lista: arriba/abajo entre canciones, izquierda/derecha entre páginas.
     // El volumen se controla con el deslizador físico de la consola.
     if (kDown & KEY_A) {
-        out_event->type = UI_ACTION_CONFIRM;
+        out_event->type = lyrics ? UI_ACTION_PLAY_PAUSE : UI_ACTION_CONFIRM;
         return true;
     }
     if (kDown & KEY_L) {
@@ -179,6 +180,14 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
                     return true;
                 }
         }
+        if (in_header && lyrics) {
+            out_event->type = UI_ACTION_LYRICS;
+            return true;
+        }
+        if (in_header && view && view->lyrics_btn && x >= KIND_BTN_X1 - 2 && x <= KIND_BTN_X1 + KIND_BTN_W + 2) {
+            out_event->type = UI_ACTION_LYRICS;
+            return true;
+        }
         if (in_header && view && view->title_header) {
             // Título de Likes / Playlists / Feed: volver a cargar la lista
             if (x >= SEARCH_BAR_X && x <= 310) {
@@ -214,7 +223,7 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
         }
 
         // 2. Elementos de la lista de resultados
-        for (int i = 0; i < LIST_ROWS; i++) {
+        for (int i = 0; i < LIST_ROWS && !lyrics; i++) {
             int iy = gfx_list_y(view) + i * gfx_list_step(view);
             if (x >= 10 && x <= 310 && y >= iy && y <= (iy + gfx_list_row_h(view))) {
                 out_event->type = UI_ACTION_SELECT_TRACK;
@@ -259,7 +268,7 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
         }
 
         // 5. Paginador
-        if (y >= PAGER_Y - 14 && y <= PAGER_Y + 14) {
+        if (!lyrics && y >= PAGER_Y - 14 && y <= PAGER_Y + 14) {
             if (x >= PAGE_PREV_X - 18 && x <= PAGE_PREV_X + 18) {
                 out_event->type = UI_ACTION_PAGE_PREV;
                 return true;

@@ -56,6 +56,8 @@ static bool s_lid_closed = false;
 // Minijuego en la pantalla superior del reproductor: solo avanza mientras se ve
 static GameState s_game;
 static bool s_show_game = false;
+static bool s_lyrics_open = false;       // Local: la letra en vez de la lista
+static LyricsViewModel s_lyrics_vm;
 // Con la consola cerrada, dos toques del mismo gatillo dentro de este tiempo cambian de
 // pista; uno solo pausa
 #define DOUBLE_TAP_MS 400
@@ -464,6 +466,51 @@ static void scan_worker(void* arg) {
 }
 
 static void local_rescan_apply(void);
+
+// Letra de la canción local que suena: pedirla al cambiar y mostrarla en Local
+static void lyrics_tick(void) {
+    bool song = s_playing_src == SRC_LOCAL && s_radio_k < 0 && s_local_playing >= 0 && s_local_playing < s_local_count;
+    lyrics_request(song ? s_local_all[s_local_playing].path : "");
+    lyrics_poll();
+    s_lyrics_vm.ly = lyrics_current();
+    s_lyrics_vm.generation = lyrics_generation();
+    s_lyrics_vm.loading = lyrics_loading();
+    s_lyrics_vm.has_song = song;
+    s_local_view.lyrics_btn = s_lyrics_vm.ly != NULL;
+    s_local_view.lyrics = s_lyrics_open ? &s_lyrics_vm : NULL;
+}
+
+// Moverla a mano: arrastrando con el lápiz, o con la cruceta o el analógico apretados.
+// El analógico hacia arriba la abre.
+static void lyrics_input(u32 kDown, u32 kHeld, touchPosition touch, float dt) {
+    static bool dragging = false, cpad_up = true;
+    static int last_y = 0;
+    static float held = 0;
+    circlePosition cp;
+    hidCircleRead(&cp);
+    bool up = cp.dy > 100 && abs(cp.dx) < 70;
+    if (!s_lyrics_open) {
+        if (up && !cpad_up && s_lyrics_vm.ly && !s_show_game) s_lyrics_open = true;
+        cpad_up = up;
+        dragging = false;
+        return;
+    }
+    if ((kDown & KEY_TOUCH) && touch.py >= LYRICS_AREA_Y && touch.py < LYRICS_AREA_Y + LYRICS_AREA_H) {
+        dragging = true;
+        last_y = touch.py;
+    } else if (dragging && (kHeld & KEY_TOUCH)) {
+        if (touch.py != last_y) gfx_lyrics_scroll((float)(last_y - touch.py), true);
+        last_y = touch.py;
+    } else {
+        dragging = false;
+    }
+    u32 dir = kHeld & (KEY_DUP | KEY_DDOWN);
+    held = dir ? held + dt : 0;
+    if (held > 0.35f) gfx_lyrics_scroll(dir & KEY_DUP ? -150.0f * dt : 150.0f * dt, false);
+    // Hasta soltar el analógico, el gesto que la abrió no la mueve
+    if (abs(cp.dy) < 40) cpad_up = false;
+    else if (!cpad_up && !s_show_game) gfx_lyrics_scroll(-cp.dy * dt, false);
+}
 
 // Pide escanear la SD (al abrir la app o tras descargar)
 static void local_rescan(void) {
@@ -2430,8 +2477,15 @@ static void handle_event(const UIEvent* ev) {
         case UI_ACTION_FAVORITE:   toggle_favorite(); break;
         case UI_ACTION_SCRUB_DRAG: s_playback.scrub_preview = ev->seek_ratio; break;
         case UI_ACTION_SEEK:       seek_to(ev->seek_ratio); break;
-        case UI_ACTION_CURSOR_UP:  move_cursor(v, -1); break;
-        case UI_ACTION_CURSOR_DOWN: move_cursor(v, 1); break;
+        case UI_ACTION_LYRICS:     s_lyrics_open = !s_lyrics_open; break;
+        case UI_ACTION_CURSOR_UP:
+            if (v->lyrics) gfx_lyrics_scroll(-34.0f, false);
+            else move_cursor(v, -1);
+            break;
+        case UI_ACTION_CURSOR_DOWN:
+            if (v->lyrics) gfx_lyrics_scroll(34.0f, false);
+            else move_cursor(v, 1);
+            break;
         case UI_ACTION_PAGE_PREV:  change_page(v, -1); break;
         case UI_ACTION_PAGE_NEXT:  change_page(v, 1); break;
         case UI_ACTION_TOGGLE_THEME: theme_toggle_next(); settings_save(); break;
@@ -3067,6 +3121,51 @@ static void autotest_step(void) {
             settings_save();
             stage = 99;
         }
+        return;
+    }
+    // "lyrics": letra con tiempos (tono1.lrc) y sin ellos (tono2.lrc)
+    if (strcmp(query, "lyrics") == 0) {
+        static u64 at = 0;
+        static u32 worst = 0;
+        static u64 prev = 0;
+        if (prev && stage >= 2 && now - at > 200 && now - prev > worst) worst = (u32)(now - prev);
+        prev = now;
+        int song[3] = { -1, -1, -1 };
+        for (int i = 0; i < s_local_count; i++)
+            for (int k = 0; k < 3; k++) {
+                char name[16];
+                snprintf(name, sizeof(name), "tono%d.mp3", k + 1);
+                if (strstr(s_local_all[i].path, name)) song[k] = i;
+            }
+        #define LY_PLAY(k) do { s_local_queue[0] = song[k]; s_local_queue_n = 1; play_local(0); at = now; stage++; } while (0)
+        if (stage == 1 && now - t0 > 4000 && s_local_scanned) {
+            enter_mode(MODE_LOCAL);
+            LY_PLAY(0);
+        } else if (stage == 2 && now - at > 4000) {
+            dlog("autotest lyrics: boton=%d lineas=%d tiempos=%d", (int)s_local_view.lyrics_btn,
+                 s_lyrics_vm.ly ? s_lyrics_vm.ly->count : 0, s_lyrics_vm.ly ? (int)s_lyrics_vm.ly->synced : 0);
+            UIEvent ev = { .type = UI_ACTION_LYRICS };
+            handle_event(&ev);
+            stage++; at = now;
+        } else if (stage == 3 && now - at > 5000) {
+            seek_to(0.75f);
+            stage++; at = now;
+        } else if (stage == 4 && now - at > 4000) {
+            dlog("autotest lyrics: %lu ms, linea %d", (unsigned long)s_playback.elapsed_ms,
+                 lyrics_line_at(s_lyrics_vm.ly, s_playback.elapsed_ms));
+            LY_PLAY(1);
+        } else if (stage == 5 && now - at > 3000) {
+            UIEvent ev = { .type = UI_ACTION_CURSOR_DOWN };
+            handle_event(&ev);
+            handle_event(&ev);
+            stage++; at = now;
+        } else if (stage == 6 && now - at > 3000) {
+            LY_PLAY(2);
+        } else if (stage == 7 && now - at > 3000) {
+            dlog("autotest lyrics: sin letra=%d, cuadro mas lento %lu ms", (int)(s_lyrics_vm.ly == NULL), (unsigned long)worst);
+            stage = 99;
+        }
+        #undef LY_PLAY
         return;
     }
     // "bgpick": iniciar desde Configuración eligiendo entre lo preparado
@@ -3777,6 +3876,13 @@ int main(int argc, char* argv[]) {
                 handle_event(&event);
             }
 
+            if (s_mode == MODE_LOCAL && !s_dialog_open && !s_sheet_open && !s_themes_open && !s_settings_open && !s_scan_open) {
+                static u64 ly_at = 0;
+                float dt = ly_at ? (float)(now_ms - ly_at) / 1000.0f : 0.0f;
+                ly_at = now_ms;
+                lyrics_input(kDown, kHeld, touch, dt > 0.1f ? 0.1f : dt);
+            }
+
             // Local: el analógico también recorre los álbumes (con repetición al mantenerlo)
             if (s_mode == MODE_LOCAL && !s_show_game) {
                 circlePosition cp;
@@ -3809,6 +3915,7 @@ int main(int argc, char* argv[]) {
             last_scan_ms = t;
         }
         local_rescan_poll();
+        lyrics_tick();
         if (s_scan_thread && !s_local_scanned) {
             int found = 0;
             local_scan_progress(&found, NULL);
@@ -4055,6 +4162,7 @@ int main(int argc, char* argv[]) {
     library_exit();
     led_exit();
     headset_exit();
+    lyrics_exit();
     close_scan();
     if (s_scan_thread) {
         threadJoin(s_scan_thread, U64_MAX);
