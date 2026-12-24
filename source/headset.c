@@ -22,6 +22,9 @@
 #define CLICK_WINDOW_MS     450
 
 static bool s_ok = false;
+static bool s_suspended = false;
+static bool s_hs_changed = false;   // la detección la activó la app (s_hs_orig: cómo estaba)
+static u8 s_hs_orig = 0;
 static bool s_prev_down = false;
 static int s_clicks = 0;
 static u64 s_last_click = 0;
@@ -60,6 +63,25 @@ static void mic_stop(void) {
     dlog("audifonos: microfono apagado");
 }
 
+static void hs_enable(void) {
+    u8 hs = 0;
+    if (R_SUCCEEDED(CDCCHK_ReadRegisters2(CDC_PAGE_0, CDC_REG_HEADSET, &hs, 1)) && !(hs & CDC_HS_ENABLE)) {
+        // El sistema no deja activada la detección: activarla (rebote del botón 16 ms)
+        u8 v = (u8)((hs & 0x1C) | CDC_HS_ENABLE | 0x02);
+        Result w = CDCCHK_WriteRegisters2(CDC_PAGE_0, CDC_REG_HEADSET, &v, 1);
+        s_hs_changed = R_SUCCEEDED(w);
+        s_hs_orig = hs;
+        dlog("audifonos: deteccion activada 0x43 %02X -> %02X (0x%08lX)", hs, v, (unsigned long)w);
+    }
+}
+
+// Deja la detección como la tenía el sistema
+static void hs_restore(void) {
+    if (!s_hs_changed) return;
+    CDCCHK_WriteRegisters2(CDC_PAGE_0, CDC_REG_HEADSET, &s_hs_orig, 1);
+    s_hs_changed = false;
+}
+
 void headset_init(void) {
     // cdc:CHK sin bloquear: en emuladores no existe y no hay que quedarse esperando
     srvSetBlockingPolicy(true);
@@ -69,25 +91,35 @@ void headset_init(void) {
     dlog("audifonos: cdc:CHK %s (0x%08lX)", s_ok ? "ok" : "no disponible", (unsigned long)res);
     if (!s_ok) return;
 
-    u8 hs = 0;
-    if (R_SUCCEEDED(CDCCHK_ReadRegisters2(CDC_PAGE_0, CDC_REG_HEADSET, &hs, 1)) && !(hs & CDC_HS_ENABLE)) {
-        // El sistema no deja activada la detección: activarla (rebote del botón 16 ms)
-        u8 v = (u8)((hs & 0x1C) | CDC_HS_ENABLE | 0x02);
-        Result w = CDCCHK_WriteRegisters2(CDC_PAGE_0, CDC_REG_HEADSET, &v, 1);
-        dlog("audifonos: deteccion activada 0x43 %02X -> %02X (0x%08lX)", hs, v, (unsigned long)w);
-    }
+    hs_enable();
 }
 
+void headset_suspend(bool suspend) {
+    if (!s_ok || suspend == s_suspended) return;
+    s_suspended = suspend;
+    s_prev_down = false;
+    s_clicks = 0;
+    if (suspend) {
+        mic_stop();
+        hs_restore();
+    } else {
+        hs_enable();
+    }
+    dlog("audifonos: %s", suspend ? "en reposo (segundo plano)" : "de vuelta");
+}
 void headset_exit(void) {
     mic_stop();
     free(s_mic_buf);
     s_mic_buf = NULL;
-    if (s_ok) cdcChkExit();
+    if (s_ok) {
+        hs_restore();
+        cdcChkExit();
+    }
     s_ok = false;
 }
 
 HeadsetAction headset_poll(u64 now_ms) {
-    if (!s_ok) return HEADSET_NONE;
+    if (!s_ok || s_suspended) return HEADSET_NONE;
 
     // Micrófono encendido solo mientras hay audífonos conectados
     bool plugged = osIsHeadsetConnected();

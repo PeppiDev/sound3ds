@@ -173,7 +173,7 @@ static int s_heavy_skips = 0;      // FLAC pesados saltados seguidos (corta la c
 static int s_local_from_all = 0;   // la cola es un álbum virtual (LIB_ALL, LIB_FAV o una playlist propia) o 0
 
 // Menú de opciones de las playlists propias (abajo)
-typedef enum { SHEET_ADD_TO, SHEET_IN_PLAYLIST, SHEET_BG_MUSIC } SheetKind;
+typedef enum { SHEET_ADD_TO, SHEET_IN_PLAYLIST, SHEET_BG_MUSIC, SHEET_BG_PICK } SheetKind;
 static SheetViewModel s_sheet;
 static bool s_sheet_open = false;
 static SheetKind s_sheet_kind = SHEET_ADD_TO;
@@ -220,6 +220,7 @@ static void set_status(const char* msg) {
 static void bg_toggle(bool start);
 static void open_dialog(DialogKind kind, const char* title, const char* body, const char* yes, const char* no);
 static void open_bg_music_sheet(void);
+static void open_bg_pick_sheet(void);
 
 static SearchViewModel* view_for(TrackSource src) {
     if (src == SRC_LOCAL) return &s_local_view;
@@ -1634,7 +1635,8 @@ static void handle_settings_event(const UIEvent* ev) {
                 sleep_set(k);
             } else if (row == SETTINGS_ROW_BG) {
                 // Si está activo, el botón lo detiene
-                bg_toggle(!bg_running());
+                if (bg_running()) bg_toggle(false);
+                else open_bg_pick_sheet();   // elegir qué suena
             } else if (row == SETTINGS_ROW_BGMUSIC) {
                 open_bg_music_sheet();
             } else if (row == SETTINGS_ROW_ACCOUNT) {
@@ -1815,6 +1817,16 @@ static void conv_result(const BgConvStatus* st) {
 
 // Llamar en cada cuadro
 static void bg_poll(void) {
+    {
+        // Consultar al sistema solo de vez en cuando
+        static u64 checked = 0;
+        u64 t = osGetTime();
+        if (!checked || t - checked > 5000) {
+            checked = t;
+            s_settings_vm.bg_running = bg_running();
+        }
+        headset_suspend(s_settings_vm.bg_running || bg_op_busy());
+    }
     // Los demás diálogos llenan s_dialog campo por campo: aquí se decide si lleva barra
     s_dialog.progress = s_dialog_kind == DLG_BG_BUSY || s_dialog_kind == DLG_CONV;
     if (s_dialog_kind != DLG_BG_BETA) s_dialog.note_count = 0;
@@ -1951,6 +1963,78 @@ static void open_bg_music_sheet(void) {
         snprintf(s_sheet.items[s_sheet.count++], sizeof(s_sheet.items[0]), L(opts[what[k]]), c);
     }
     s_sheet_open = true;
+}
+
+// --- Iniciar desde Configuración: elegir entre lo ya convertido ---
+
+static int s_bgpick[SHEET_MAX];   // qué es cada fila: LIB_BG (todas), un álbum o LIB_PL(p)
+
+// Canciones convertidas de un álbum, playlist o todas, en su orden. total: cuántas tiene
+static int bg_pick_keys(int what, u64* out, int max, int* total) {
+    bool pl = LIB_IS_PL(what);
+    const LibAlbum* a = what >= 0 && what < library_album_count() ? library_album(what) : NULL;
+    int n = 0, all = 0;
+    int count = pl ? playlists_size(LIB_PL_INDEX(what)) : what == LIB_BG ? s_local_count : a ? a->count : 0;
+    for (int k = 0; k < count; k++) {
+        int i = pl ? find_local_track(playlists_song(LIB_PL_INDEX(what), k)) : (a ? a->first : 0) + k;
+        if (i < 0) continue;   // radio, o ya no está en la SD
+        all++;
+        if (!track_bg_ready(&s_local_all[i])) continue;
+        if (out && n < max) out[n] = bgstore_key(s_local_all[i].path, s_local_all[i].file_size);
+        n++;
+    }
+    if (total) *total = all;
+    return n;
+}
+
+static void bg_pick_add(int what, const char* name) {
+    int total, n = bg_pick_keys(what, NULL, 0, &total);
+    if (n == 0 || s_sheet.count >= SHEET_MAX) return;
+    char tail[24];
+    if (n == total || what == LIB_BG) snprintf(tail, sizeof(tail), " (%d)", n);
+    else snprintf(tail, sizeof(tail), " (%d/%d)", n, total);
+    // Que un nombre largo no tape la cantidad (sin cortar una letra UTF-8 por la mitad)
+    size_t len = strlen(name);
+    if (len > 34) {
+        len = 34;
+        while (len > 0 && ((unsigned char)name[len] & 0xC0) == 0x80) len--;
+    }
+    snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%.*s%s%s", (int)len, name, name[len] ? "..." : "", tail);
+    s_bgpick[s_sheet.count++] = what;
+}
+
+static void open_bg_pick_sheet(void) {
+    if (bg_op_busy()) return;
+    if (!bg_available()) { set_status("Esta versión no trae el modo segundo plano"); return; }
+    if (!s_local_scanned) { set_status("Leyendo tu música..."); return; }
+    memset(&s_sheet, 0, sizeof(s_sheet));
+    s_sheet_kind = SHEET_BG_PICK;
+    s_sheet_bg_item = s_sheet_bg_del_item = s_sheet_delete_item = -1;
+    snprintf(s_sheet.title, sizeof(s_sheet.title), "%s", L("¿Qué suena en segundo plano?"));
+    bg_pick_add(LIB_BG, L("Todas las preparadas"));
+    for (int al = 0; al < library_album_count(); al++) bg_pick_add(al, L(library_album(al)->name));
+    for (int p = 0; p < playlists_count(); p++) bg_pick_add(LIB_PL(p), playlists_name(p));
+    if (s_sheet.count == 0) {
+        set_status("Primero prepara música: en Local, abre un álbum y pulsa Y");
+        return;
+    }
+    s_sheet_open = true;
+}
+
+static void bg_pick_chosen(int what) {
+    s_sheet_open = false;
+    static u64 keys[BG_QUEUE_MAX];
+    int n = bg_pick_keys(what, keys, BG_QUEUE_MAX, NULL);
+    // La preparación en curso guarda su propia lista al terminar
+    if (bgconv_busy()) { set_status("Espera a que termine la preparación"); return; }
+    if (n > BG_QUEUE_MAX) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), L("Sonarán las primeras %d canciones"), BG_QUEUE_MAX);
+        set_status(msg);
+        n = BG_QUEUE_MAX;
+    }
+    if (n == 0 || !bgstore_queue_save(keys, n)) { set_status("No se pudo guardar la lista en la SD"); return; }
+    bg_toggle(true);
 }
 
 // Muestra en Local las canciones que ya están convertidas
@@ -2125,6 +2209,10 @@ static void handle_sheet_event(const UIEvent* ev) {
     int pick = ev->track_index;
     if (pick < 0 || pick >= sh->count) return;
     char msg[128];
+    if (s_sheet_kind == SHEET_BG_PICK) {
+        bg_pick_chosen(s_bgpick[pick]);
+        return;
+    }
     if (s_sheet_kind == SHEET_BG_MUSIC) {
         if (pick == 0) show_bg_album();
         else ask_bg_clear((BgDelete)s_bgmusic_opts[pick]);
@@ -2977,6 +3065,35 @@ static void autotest_step(void) {
             dlog("autotest bgui: reanudar bloquea=%d sonando=%d", (int)(s_dialog_open && s_dialog_kind == DLG_BG_BLOCKS), (int)audio_is_playing());
             g_settings.bg_warned = false;
             settings_save();
+            stage = 99;
+        }
+        return;
+    }
+    // "bgpick": iniciar desde Configuración eligiendo entre lo preparado
+    if (strcmp(query, "bgpick") == 0) {
+        static u64 at = 0;
+        if (stage == 1 && now - t0 > 4000 && s_local_scanned) {
+            s_settings_open = true;
+            UIEvent row = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_BG };
+            handle_settings_event(&row);
+            dlog("autotest bgpick: vacio abierto=%d (%s)", (int)s_sheet_open, s_playback.status_msg);
+            for (int i = 0; i < s_local_count; i++)
+                if (i != 1) bgstore_add(bgstore_key(s_local_all[i].path, s_local_all[i].file_size), 1);
+            handle_settings_event(&row);
+            for (int i = 0; i < s_sheet.count; i++) dlog("autotest bgpick: fila %d: %s", i, s_sheet.items[i]);
+            stage = 2; at = now;
+        } else if (stage == 2 && now - at > 6000) {
+            for (int k = 0; k < s_sheet.count && k < 3; k++) {
+                int what = s_bgpick[k], total;
+                static u64 a[BG_QUEUE_MAX], b[BG_QUEUE_MAX];
+                int n = bg_pick_keys(what, a, BG_QUEUE_MAX, &total);
+                bgstore_queue_save(a, n);
+                int m = bgstore_queue_load(b, BG_QUEUE_MAX);
+                dlog("autotest bgpick: fila %d guarda %d lee %d iguales=%d", k, n, m, (int)(n == m && memcmp(a, b, (size_t)n * 8) == 0));
+            }
+            UIEvent ev = { .type = UI_ACTION_SHEET_PICK, .track_index = 0 };
+            handle_sheet_event(&ev);
+            dlog("autotest bgpick: elegido, aviso=%d", (int)(s_dialog_open && s_dialog_kind == DLG_BG_BETA));
             stage = 99;
         }
         return;
@@ -3883,15 +4000,6 @@ int main(int argc, char* argv[]) {
             u64 bytes;
             s_settings_vm.bg_songs = bgstore_count(&bytes);
             s_settings_vm.bg_mb = (int)((bytes + (1 << 20) - 1) >> 20);
-        }
-        {
-            // Consultar al sistema solo de vez en cuando (y con la pantalla abierta)
-            static u64 bg_checked = 0;
-            u64 t = osGetTime();
-            if (s_settings_open && t - bg_checked > 1000) {
-                s_settings_vm.bg_running = bg_running();
-                bg_checked = t;
-            }
         }
         subsonic_label(s_menu.server, sizeof(s_menu.server));
         snprintf(s_settings_vm.server, sizeof(s_settings_vm.server), "%s", s_menu.server);

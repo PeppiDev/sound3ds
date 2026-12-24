@@ -146,12 +146,21 @@ static u64 played_frames(void) {
 }
 
 static void stop_channels(void) {
+    // Primero sin volumen: si el canal siguiera andando, repetiría el anillo (~1,4 s) o,
+    // con el módulo ya cerrado, memoria que pasó a ser de otro programa. Que no se oiga.
+    CSND_SetVol((u32)s_chn[0], 0, 0);
+    CSND_SetVol((u32)s_chn[1], 0, 0);
     // SetPlayStateR detiene y limpia el canal. SetPlayState(0) solo lo pausa: queda
     // cargado, y alguien más podía reanudarlo después de cerrar el módulo.
     CSND_SetPlayStateR((u32)s_chn[0], 0);
     CSND_SetPlayStateR((u32)s_chn[1], 0);
     csndExecCmds(false);
     s_running = false;
+}
+
+static void silence_ring(void) {
+    memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
+    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
 }
 
 // Llena el anillo hasta `target` cuadros (o hasta que se acabe el archivo, con silencio)
@@ -209,8 +218,7 @@ static void start_channels(void) {
     s_eof = false;
     s_base_frame = g_wav.pos;
     // Silencio en lo que aún no se carga: si el hilo se atrasa no suena audio viejo
-    memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
-    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
+    silence_ring();
     fill_until(PREFILL_FRAMES);
     launch_channels(0);
     s_start_tick = svcGetSystemTick();
@@ -228,6 +236,7 @@ static u32 current_frame(void) {
 // --- Reproductor ----------------------------------------------------------------
 
 static bool s_paused = false;
+static int s_stop_checks = 0;   // en pausa: veces que se revisó que los canales pararan
 static u32 s_resyncs = 0, s_max_gap_ms = 0;
 
 static bool play_track(int i) {
@@ -291,6 +300,10 @@ static void set_paused(bool pause) {
     if (pause) {
         u32 at = current_frame();
         stop_channels();
+        silence_ring();
+        s_stop_checks = 0;
+        s_launched_at = osGetTime();
+        s_info_asked = false;
         wav_seek(at);
     } else {
         start_channels();
@@ -322,8 +335,27 @@ static u32 s_revived = 0;                               // en total
 static u32 s_life_n = 0, s_life_min = 0, s_life_max = 0, s_life_sum = 0;   // desde el último informe (ms)
 static u64 s_alive_since = 0, s_last_stop = 0;
 
+// En pausa: comprobar que de verdad se detuvieron y, si no, insistir (unas pocas veces)
+static void check_stopped(void) {
+    if (!s_paused || s_stop_checks >= 10 || osGetTime() - s_launched_at < 100) return;
+    s_launched_at = osGetTime();
+    if (s_info_asked) {
+        bool a = chn_active(s_chn[0]), b = chn_active(s_chn[1]);
+        if (!a && !b) {
+            blog("en pausa: canales detenidos (revision %d)", s_stop_checks + 1);
+            s_stop_checks = 10;
+            return;
+        }
+        s_stop_checks++;
+        blog("en pausa: canales aun activos (%d,%d), intento %d", (int)a, (int)b, s_stop_checks);
+        stop_channels();
+    }
+    CSND_UpdateInfo(false);
+    s_info_asked = true;
+}
+
 static void check_channels(void) {
-    if (!s_running) { s_alive_since = 0; return; }
+    if (!s_running) { s_alive_since = 0; check_stopped(); return; }
     u64 now = osGetTime();
     if (!s_alive_since) s_alive_since = now;
     // Se lee lo pedido en la vuelta anterior. Tras lanzar los canales, esperar un poco: lo
@@ -576,8 +608,7 @@ int main(void) {
     }
     // Parar siempre (aunque el módulo crea que no suena) y dejar el anillo en silencio:
     // una vez quedó un trozo repitiéndose después de cerrar. Se comprueba y se reintenta.
-    memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
-    svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
+    silence_ring();
     for (int tries = 0; tries < 5; tries++) {
         stop_channels();
         svcSleepThread(40 * 1000000LL);

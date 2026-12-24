@@ -200,7 +200,7 @@ typedef struct {
 } PlaylistTopViewModel;
 
 // Menú de opciones en la pantalla de abajo (playlists propias: agregar, quitar...)
-#define SHEET_MAX   40
+#define SHEET_MAX   160
 #define SHEET_X     16
 #define SHEET_W     (SCREEN_BOT_W - 32)
 #define SHEET_ROW_Y 46

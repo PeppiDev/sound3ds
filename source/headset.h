@@ -23,6 +23,10 @@ typedef enum {
 void headset_init(void);
 void headset_exit(void);
 
+// Con el segundo plano activo la app no reproduce nada: apaga el micrófono y la detección
+// del botón, para no meter ruido en la salida mientras suena el módulo. Se puede repetir.
+void headset_suspend(bool suspend);
+
 // Llamar en cada cuadro (con la tapa abierta o cerrada). Devuelve el gesto terminado.
 HeadsetAction headset_poll(u64 now_ms);
 
