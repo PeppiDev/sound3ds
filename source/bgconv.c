@@ -1,5 +1,5 @@
 #include "bgconv.h"
-#include "bg.h"
+#include "bgstore.h"
 #include "local.h"
 #include "debuglog.h"
 #include "ima_adpcm.h"
@@ -12,7 +12,6 @@
 #include "aacdec.h"
 
 #include <3ds.h>
-#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,12 +20,9 @@
 #include <unistd.h>
 
 #define DIR_BASE  "sdmc:/3ds/sound3ds/bg"
-#define DIR_MUSIC DIR_BASE "/music"     // la lista que toca el módulo
-#define DIR_NEW   DIR_BASE "/new"       // la que se está preparando
-#define DIR_OLD   DIR_BASE "/old"       // la anterior, mientras se borra
-#define LIST_FILE DIR_NEW "/list.txt"
-#define READY_FILE DIR_NEW "/ready"     // new/ está completa
-#define LIST_MAGIC "S3BGLIST1"
+#define DIR_STORE DIR_BASE "/store"     // ver bgstore.h
+#define JOB_FILE  DIR_BASE "/job.txt"   // lo que se está preparando, para seguir si se corta
+#define JOB_MAGIC "S3BGLIST1"
 
 #define BLOCK_BYTES  512                // por canal
 #define BLOCK_FRAMES ((BLOCK_BYTES - 4) * 2 + 1)
@@ -35,7 +31,7 @@
 #define HEADER_BYTES 60
 #define SPACE_MARGIN (16ULL * 1024 * 1024)
 
-typedef struct { char path[256]; char title[96]; } Song;
+typedef struct { char path[256]; char title[96]; u64 key; } Song;
 static Song* s_songs = NULL;
 static int s_count = 0;
 
@@ -43,9 +39,9 @@ static LightLock s_lock;
 static bool s_lock_ready = false;
 static BgConvStatus s_st;
 static Thread s_thread = NULL;
-static volatile bool s_stop = false, s_wipe = false, s_finished = false;
+static volatile bool s_stop = false, s_forget = false, s_finished = false;
 static u64 s_t0 = 0;             // para estimar cuánto falta
-static float s_done_before = 0;  // avance que ya venía de antes
+static int s_todo = 0;           // canciones que hay que convertir (las demás ya estaban)
 
 static void lock(void) {
     if (!s_lock_ready) { LightLock_Init(&s_lock); s_lock_ready = true; }
@@ -60,51 +56,14 @@ static bool exists(const char* path) {
     return stat(path, &st) == 0;
 }
 
-static void wipe_dir(const char* dir) {
-    // Se relee desde el principio: borrar mientras se recorre puede saltarse archivos
-    for (int pass = 0; pass < 8; pass++) {
-        DIR* d = opendir(dir);
-        if (!d) return;
-        struct dirent* e;
-        char path[400];
-        int n = 0;
-        while ((e = readdir(d))) {
-            if (e->d_name[0] == '.' && (!e->d_name[1] || e->d_name[1] == '.')) continue;
-            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
-            if (remove(path) == 0) n++;
-        }
-        closedir(d);
-        if (!n) break;
-    }
-    rmdir(dir);
-}
-
-// Nombre final: "001 Título.wav", sin caracteres que FAT no acepte y sin cortar un
-// carácter UTF-8 por la mitad. Que exista significa que está completa.
-static void song_file(char* out, size_t n, int i) {
-    char name[64];
-    size_t w = 0;
-    for (const char* p = s_songs[i].title; *p && w < sizeof(name) - 5;) {
-        unsigned char c = (unsigned char)*p;
-        int len = c < 0x80 ? 1 : (c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : 2));
-        for (int k = 0; k < len && *p; k++, p++) {
-            unsigned char b = (unsigned char)*p;
-            name[w++] = b < 32 || (len == 1 && strchr("\\/:*?\"<>|", b)) ? '_' : (char)b;
-        }
-    }
-    while (w && (name[w - 1] == ' ' || name[w - 1] == '.')) w--;
-    name[w] = 0;
-    snprintf(out, n, "%s/%03d %s.wav", DIR_NEW, i + 1, name);
-}
-
 static bool list_save(void) {
-    FILE* f = fopen(LIST_FILE ".tmp", "wb");
+    FILE* f = fopen(JOB_FILE ".tmp", "wb");
     if (!f) return false;
-    bool ok = fprintf(f, "%s %d\n", LIST_MAGIC, s_count) > 0;
+    bool ok = fprintf(f, "%s %d\n", JOB_MAGIC, s_count) > 0;
     for (int i = 0; ok && i < s_count; i++) ok = fprintf(f, "%s\n%s\n", s_songs[i].path, s_songs[i].title) > 0;
     ok = fclose(f) == 0 && ok;
-    remove(LIST_FILE);
-    return ok && rename(LIST_FILE ".tmp", LIST_FILE) == 0;
+    remove(JOB_FILE);
+    return ok && rename(JOB_FILE ".tmp", JOB_FILE) == 0;
 }
 
 static bool read_line(FILE* f, char* out, size_t n) {
@@ -115,41 +74,22 @@ static bool read_line(FILE* f, char* out, size_t n) {
     return true;
 }
 
-// Lee list.txt. fill = false: solo compara con la lista en memoria.
-static bool list_load(bool fill) {
-    FILE* f = fopen(LIST_FILE, "rb");
+// Lee la lista que quedó a medias
+static bool list_load(void) {
+    FILE* f = fopen(JOB_FILE, "rb");
     if (!f) return false;
-    char line[300];
+    char line[300], title[300];
     int n = 0;
-    bool ok = read_line(f, line, sizeof(line)) && sscanf(line, LIST_MAGIC " %d", &n) == 1 && n > 0 && n <= BGCONV_MAX &&
-              (fill || n == s_count);
-    if (ok && fill) bgconv_list_clear();
+    bool ok = read_line(f, line, sizeof(line)) && sscanf(line, JOB_MAGIC " %d", &n) == 1 && n > 0 && n <= BGCONV_MAX;
+    if (ok) bgconv_list_clear();
     for (int i = 0; ok && i < n; i++) {
-        char title[300];
         ok = read_line(f, line, sizeof(line)) && read_line(f, title, sizeof(title));
-        if (!ok) break;
-        if (fill) ok = bgconv_list_add(line, title);
-        else ok = strcmp(line, s_songs[i].path) == 0 && strcmp(title, s_songs[i].title) == 0;
+        u64 key = ok ? bgstore_key_of_file(line) : 0;
+        if (key) ok = bgconv_list_add(line, title, key);   // si la borraron, se salta
     }
     fclose(f);
-    if (!ok && fill) bgconv_list_clear();
-    return ok;
-}
-
-// Cambia la lista vieja por la nueva moviendo carpetas. Se puede cortar en cualquier punto:
-// bgconv_recover la completa, y siempre queda entera al menos una de las dos.
-static bool install_new(void) {
-    if (!exists(READY_FILE)) return false;
-    if (exists(DIR_MUSIC)) {
-        wipe_dir(DIR_OLD);
-        if (rename(DIR_MUSIC, DIR_OLD) != 0) return false;
-    }
-    if (rename(DIR_NEW, DIR_MUSIC) != 0) {
-        rename(DIR_OLD, DIR_MUSIC);
-        return false;
-    }
-    wipe_dir(DIR_OLD);
-    return true;
+    if (!ok) bgconv_list_clear();
+    return ok && s_count > 0;
 }
 
 // --- Codificador ------------------------------------------------------------
@@ -250,13 +190,14 @@ static bool ends_with(const char* s, const char* ext) {
     return a > b && strcasecmp(s + a - b, ext) == 0;
 }
 
-static void set_progress(int i, float part) {
+// done: cuántas de las que faltaban ya se hicieron; part: avance de la actual
+static void set_progress(int done, float part) {
     lock();
-    s_st.index = i;
-    s_st.fraction = ((float)i + part) / (float)s_count;
-    float made = s_st.fraction - s_done_before;
+    s_st.index = done;
+    s_st.total = s_todo;
+    s_st.fraction = s_todo > 0 ? ((float)done + part) / (float)s_todo : 1.0f;
     u64 ms = osGetTime() - s_t0;
-    s_st.eta_s = made > 0.01f && ms > 5000 ? (int)((float)ms / 1000.0f * (1.0f - s_st.fraction) / made) : -1;
+    s_st.eta_s = s_st.fraction > 0.01f && ms > 5000 ? (int)((float)ms / 1000.0f * (1.0f - s_st.fraction) / s_st.fraction) : -1;
     unlock();
 }
 
@@ -347,10 +288,10 @@ static void decode_flac(Encoder* e, const char* path, int i) {
 }
 
 // 1 lista, 0 no se pudo leer, -1 no se pudo escribir (o se pidió parar)
-static int convert_song(int i, const char* dest) {
+static int convert_song(int done, int i, const char* dest) {
     static Encoder e;
     char tmp[96];
-    snprintf(tmp, sizeof(tmp), "%s/%03d.tmp", DIR_NEW, i + 1);
+    snprintf(tmp, sizeof(tmp), "%s/%016llx.tmp", DIR_STORE, (unsigned long long)s_songs[i].key);
     memset(&e, 0, sizeof(e));
     e.out = malloc(OUT_BYTES);
     if (!e.out) return -1;
@@ -362,8 +303,8 @@ static int convert_song(int i, const char* dest) {
 
     u64 t0 = osGetTime();
     const char* path = s_songs[i].path;
-    if (ends_with(path, ".flac")) decode_flac(&e, path, i);
-    else decode_stream(&e, path, i, ends_with(path, ".aac"));
+    if (ends_with(path, ".flac")) decode_flac(&e, path, done);
+    else decode_stream(&e, path, done, ends_with(path, ".aac"));
     if (e.rate && !s_stop) enc_block(&e);
     enc_flush(&e);
 
@@ -376,10 +317,11 @@ static int convert_song(int i, const char* dest) {
     if (res == 1) {
         remove(dest);
         if (rename(tmp, dest) != 0) res = -1;
+        else bgstore_add(s_songs[i].key, HEADER_BYTES + e.blocks * BLOCK_BYTES * (u32)e.ch);
     }
     if (res != 1) remove(tmp);
     u32 ms = (u32)(osGetTime() - t0);
-    dlog("bgconv: %d/%d res=%d %d Hz %d ch, %lu s de audio en %lu ms", i + 1, s_count, res, e.rate, e.ch,
+    dlog("bgconv: %d/%d res=%d %d Hz %d ch, %lu s de audio en %lu ms", done + 1, s_todo, res, e.rate, e.ch,
          (unsigned long)(e.rate ? e.frames / (u32)e.rate : 0), (unsigned long)ms);
     return res;
 }
@@ -388,11 +330,10 @@ static int convert_song(int i, const char* dest) {
 
 static bool enough_space(void) {
     u64 need = SPACE_MARGIN;
-    char dest[400];
-    for (int i = 0; i < s_count && !s_stop; i++) {
-        song_file(dest, sizeof(dest), i);
-        if (!exists(dest)) need += (u64)local_estimate_duration_ms(s_songs[i].path) * 49;   // 48 kHz estéreo
-    }
+    for (int i = 0; i < s_count && !s_stop; i++)
+        if (!bgstore_has(s_songs[i].key))
+            need += (u64)local_estimate_duration_ms(s_songs[i].path) * 49;   // 48 kHz estéreo
+    if (need == SPACE_MARGIN) return true;   // ya están todas
     FS_ArchiveResource r;
     if (R_FAILED(FSUSER_GetSdmcArchiveResource(&r))) return true;
     u64 have = (u64)r.freeClusters * r.clusterSize;
@@ -402,56 +343,51 @@ static bool enough_space(void) {
 
 static BgConvState run(void) {
     mkdir(DIR_BASE, 0777);
-    if (exists(DIR_NEW) && !list_load(false)) wipe_dir(DIR_NEW);   // era otra lista
-    mkdir(DIR_NEW, 0777);
-    remove(READY_FILE);
-    if (!exists(LIST_FILE) && !list_save()) return BGCONV_WRITE_ERROR;
+    mkdir(DIR_STORE, 0777);
+    if (!list_save()) return BGCONV_WRITE_ERROR;
     if (!enough_space()) return BGCONV_NO_SPACE;
 
-    int ok = 0;
-    bool counting = true;
-    char dest[400];
+    static u64 queue[BGCONV_MAX];
+    int ok = 0, missing = 0, made = 0;
+    char dest[96];
+    for (int i = 0; i < s_count; i++) missing += !bgstore_has(s_songs[i].key);
+    s_todo = missing;
+    s_t0 = osGetTime();
     for (int i = 0; i < s_count; i++) {
         if (s_stop) return BGCONV_CANCELLED;
-        lock();
-        snprintf(s_st.title, sizeof(s_st.title), "%s", s_songs[i].title);
-        unlock();
-        song_file(dest, sizeof(dest), i);
-        if (exists(dest)) {
-            // Ya estaba de una sesión anterior: no cuenta para estimar el tiempo
-            if (counting) s_done_before = (float)(i + 1) / (float)s_count;
-            ok++;
-            set_progress(i, 1.0f);
-            continue;
+        u64 key = s_songs[i].key;
+        if (!bgstore_has(key)) {
+            lock();
+            snprintf(s_st.title, sizeof(s_st.title), "%s", s_songs[i].title);
+            unlock();
+            set_progress(made, 0.0f);
+            bgstore_path(dest, sizeof(dest), key);
+            int r = convert_song(made, i, dest);
+            made++;
+            if (s_stop) return BGCONV_CANCELLED;
+            if (r < 0) return BGCONV_WRITE_ERROR;
+            if (r == 0) {
+                lock();
+                s_st.failed++;
+                unlock();
+                continue;
+            }
         }
-        if (counting) { counting = false; s_t0 = osGetTime(); }
-        set_progress(i, 0.0f);
-        int r = convert_song(i, dest);
-        if (s_stop) return BGCONV_CANCELLED;
-        if (r < 0) return BGCONV_WRITE_ERROR;
-        if (r == 0) { lock(); s_st.failed++; unlock(); }
-        else ok++;
+        queue[ok++] = key;
     }
     if (!ok) return BGCONV_NONE_OK;
-
     lock();
-    s_st.state = BGCONV_INSTALLING;
-    s_st.fraction = 1.0f;
+    s_st.converted = made - s_st.failed;
     unlock();
-    FILE* f = fopen(READY_FILE, "wb");
-    if (!f) return BGCONV_WRITE_ERROR;
-    bool wrote = fputs("ok\n", f) >= 0;
-    if (fclose(f) != 0 || !wrote) return BGCONV_WRITE_ERROR;
-    // El módulo tiene abierta una canción de la lista anterior
-    if (!bg_stop()) return BGCONV_MODULE_BUSY;
-    return install_new() ? BGCONV_DONE : BGCONV_WRITE_ERROR;
+    return bgstore_queue_save(queue, ok) ? BGCONV_DONE : BGCONV_WRITE_ERROR;
 }
 
 static void worker(void* arg) {
     (void)arg;
     BgConvState r = run();
-    // Cancelado o sin remedio: no dejar basura ocupando la SD
-    if ((r == BGCONV_CANCELLED && s_wipe) || r == BGCONV_NO_SPACE || r == BGCONV_NONE_OK) wipe_dir(DIR_NEW);
+    // Si se cerró la app o falló la SD queda la lista, para seguir después. Lo convertido
+    // nunca se borra: sirve para cualquier otra lista.
+    if (r != BGCONV_WRITE_ERROR && !(r == BGCONV_CANCELLED && !s_forget)) remove(JOB_FILE);
     dlog("bgconv: fin %d, fallidas %d", (int)r, s_st.failed);
     lock();
     s_st.state = r;
@@ -466,12 +402,13 @@ void bgconv_list_clear(void) {
     s_count = 0;
 }
 
-bool bgconv_list_add(const char* path, const char* title) {
+bool bgconv_list_add(const char* path, const char* title, u64 key) {
     if (s_thread || s_count >= BGCONV_MAX) return false;
     if (!s_songs && !(s_songs = calloc(BGCONV_MAX, sizeof(Song)))) return false;
     Song* s = &s_songs[s_count++];
     snprintf(s->path, sizeof(s->path), "%s", path);
     snprintf(s->title, sizeof(s->title), "%s", title);
+    s->key = key;
     // Van en un archivo de una línea por dato
     for (char* p = s->title; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
     return true;
@@ -482,11 +419,10 @@ bool bgconv_start(void) {
     lock();
     memset(&s_st, 0, sizeof(s_st));
     s_st.state = BGCONV_WORKING;
-    s_st.total = s_count;
+    s_st.songs = s_count;
     s_st.eta_s = -1;
     unlock();
-    s_stop = s_wipe = s_finished = false;
-    s_done_before = 0;
+    s_stop = s_forget = s_finished = false;
     s_t0 = osGetTime();
     // La prioridad más baja: la interfaz y el audio siempre pasan antes
     s_thread = threadCreate(worker, NULL, 64 * 1024, 0x3F, -2, false);
@@ -513,7 +449,7 @@ bool bgconv_take_result(BgConvStatus* out) {
 }
 
 void bgconv_cancel(void) {
-    s_wipe = true;
+    s_forget = true;
     s_stop = true;
 }
 
@@ -525,30 +461,14 @@ void bgconv_shutdown(void) {
     s_thread = NULL;
 }
 
-void bgconv_recover(void) {
-    if (exists(READY_FILE)) {
-        // Se cortó justo al reemplazar (o el módulo seguía tocando)
-        if (bg_running()) return;
-        dlog("bgconv: completo el reemplazo pendiente: %d", (int)install_new());
-    } else if (!exists(DIR_MUSIC) && exists(DIR_OLD)) {
-        dlog("bgconv: recupero la lista anterior: %d", rename(DIR_OLD, DIR_MUSIC));
-    } else if (exists(DIR_OLD)) {
-        wipe_dir(DIR_OLD);
-    }
-}
-
 bool bgconv_unfinished(int* done, int* total) {
-    if (s_thread || exists(READY_FILE) || !exists(LIST_FILE)) return false;
-    if (!list_load(true)) {
-        wipe_dir(DIR_NEW);
+    if (s_thread || !exists(JOB_FILE)) return false;
+    if (!list_load()) {
+        remove(JOB_FILE);
         return false;
     }
-    char dest[400];
     int n = 0;
-    for (int i = 0; i < s_count; i++) {
-        song_file(dest, sizeof(dest), i);
-        if (exists(dest)) n++;
-    }
+    for (int i = 0; i < s_count; i++) n += bgstore_has(s_songs[i].key);
     *done = n;
     *total = s_count;
     return true;
@@ -558,6 +478,6 @@ bool bgconv_resume(void) { return bgconv_start(); }
 
 void bgconv_discard(void) {
     if (s_thread) return;
-    wipe_dir(DIR_NEW);
+    remove(JOB_FILE);
     bgconv_list_clear();
 }

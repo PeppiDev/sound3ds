@@ -1,4 +1,5 @@
 #include "bg.h"
+#include "bgstore.h"
 #include "debuglog.h"
 
 #include <3ds.h>
@@ -434,8 +435,10 @@ BgResult bg_start(unsigned long* code) {
     if (bg_running()) return BG_ALREADY;
 
     phase("Iniciando la música");
+    bgstore_migrate();
     // Prueba de concepto: sin canciones preparadas, deja las de muestra
-    if (!dir_has_wav(BG_DIR "/music") && !dir_has_wav(BG_DIR)) {
+    u64 first;
+    if (bgstore_queue_load(&first, 1) == 0 && !dir_has_wav(BG_DIR)) {
         if (bgtest_wav_bin && &bgtest_wav_bin_end[0] > &bgtest_wav_bin[0])
             write_if_changed(BG_DIR "/01 Melodia.wav", bgtest_wav_bin, (size_t)(bgtest_wav_bin_end - bgtest_wav_bin));
         if (bgtest2_wav_bin && &bgtest2_wav_bin_end[0] > &bgtest2_wav_bin[0])
@@ -448,6 +451,7 @@ BgResult bg_start(unsigned long* code) {
     // Inicio pedido por el usuario: desde la primera canción. El registro no se borra
     // (el módulo lo recorta solo): ahí queda lo que pasó al abrir un juego.
     remove(BG_DIR "/state.txt");
+    remove(BG_DIR "/reload");
     FILE* flag = fopen(BG_DIR "/active", "w");
     if (flag) {
         // La hora le dice al módulo si se activó recién (ver RESUME_MAX_MS en bg/module)
@@ -540,7 +544,14 @@ bool bg_stop(void) {
     remove(BG_DIR "/state.txt");
     for (int i = 0; i < 60 && bg_running(); i++) svcSleepThread(100 * 1000000LL);
     dlog("bg: detener -> corriendo=%d", (int)bg_running());
+    bgstore_migrate();
     return !bg_running();
+}
+
+void bg_reload(void) {
+    if (!bg_running()) return;
+    FILE* f = fopen(BG_DIR "/reload", "w");
+    if (f) fclose(f);
 }
 
 // --- En un hilo aparte, para que la app siga dibujando ------------------------

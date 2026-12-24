@@ -18,6 +18,8 @@
 #define LIB_ALL (-2)
 // Álbum virtual "Favoritos" (las canciones con estrella)
 #define LIB_FAV (-3)
+// Canciones con versión para el segundo plano: solo aparece al pedirla en Configuración
+#define LIB_BG (-4)
 // Playlists propias (playlists.c): LIB_PL(i) es la playlist i en el cover flow
 #define LIB_PL_BASE (-100)
 #define LIB_PL(i) (LIB_PL_BASE - (i))

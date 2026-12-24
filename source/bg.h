@@ -30,6 +30,9 @@ BgResult bg_start(unsigned long* code);
 // Detiene el módulo (equivale a SELECT + B). false si no respondió en unos segundos.
 bool bg_stop(void);
 
+// Cambió la lista (bg/queue.txt): si el módulo está tocando, que la empiece (tarda ~2 s)
+void bg_reload(void);
+
 // Lo mismo en un hilo aparte (tarda hasta unos 20 s: revisa los juegos instalados). El
 // texto del avance es una clave de i18n; steps = 0 si no se sabe cuánto falta.
 bool bg_op_begin(bool start);

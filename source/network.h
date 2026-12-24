@@ -196,6 +196,7 @@ typedef struct {
     int existing;        // ya estaban en la SD
     char username[96];   // cuenta conectada (o "usuario @ servidor")
     char error[96];
+    int light;           // versiones para el segundo plano puestas en cola
 } ReceiveResult;
 
 // Procesa el texto de un QR: la lista de canciones (van a la cola de descargas, a

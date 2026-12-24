@@ -1273,6 +1273,8 @@ void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel*
                 repost = search->result_repost[i];
             }
             draw_text_fit(34, iy + ty, 0.40f, item_text_clr, title, 160);
+            // Lista para el segundo plano: un punto discreto al borde derecho
+            bool bg_ready = search->row_bg && search->row_bg(i);
             float mid = iy + row_h / 2.0f - 0.5f;
             // Marca "repost" del feed: ocupa el lugar de la derecha y acorta al artista
             float art_cut = 0;
@@ -1293,7 +1295,8 @@ void gfx_render_bottom(const PlaybackViewModel* playback, const SearchViewModel*
                 draw_text_fit(200, iy + ty + 1, 0.36f, item_art_clr, artist, 90 - art_cut);
                 icon_check(299, mid, 9, is_sel ? item_text_clr : C2D_Color32(34, 197, 94, 255));
             } else {
-                draw_text_fit(200, iy + ty + 1, 0.36f, item_art_clr, artist, 106 - art_cut);
+                draw_text_fit(200, iy + ty + 1, 0.36f, item_art_clr, artist, (bg_ready ? 94 : 106) - art_cut);
+                if (bg_ready) fill_circle(301, mid, 0.55f, 3.0f, is_sel ? item_text_clr : theme->accent);
             }
         } else if (search->total_results == 0 && row == 2 && search->empty_msg[0]) {
             draw_text_centered(SCREEN_BOT_W / 2.0f, iy + ty, 0.40f, theme->text_muted, search->empty_msg);
@@ -1615,7 +1618,11 @@ static void coverflow_free(void) {
 }
 
 static int s_lib_scanning = -1;
-static int s_all_songs = 0, s_fav_songs = 0;
+static int s_all_songs = 0, s_fav_songs = 0, s_bg_songs = 0;
+
+void gfx_set_bg_songs_count(int n) {
+    s_bg_songs = n;
+}
 
 void gfx_set_all_songs_count(int n) {
     s_all_songs = n;
@@ -1777,6 +1784,15 @@ void gfx_render_coverflow_top(const PlaybackViewModel* playback, const int* albu
                 }
                 continue;
             }
+            if (albums[i] == LIB_BG) {
+                // Segundo plano: una luna (la música sigue con la app cerrada)
+                draw_cover_trapezoid(NULL, cx, CF_CY, w, hl, hr, z, dark, C2D_Color32(40, 60, 120, 255));
+                if (ad < 0.5f) {
+                    fill_circle(cx, CF_CY - 4, 0.55f, 26, C2D_Color32(255, 255, 255, 235));
+                    fill_circle(cx + 11, CF_CY - 11, 0.56f, 22, C2D_Color32(40, 60, 120, 255));
+                }
+                continue;
+            }
             if (albums[i] == LIB_FAV) {
                 // "Favoritos": portada dorada con una estrella
                 draw_cover_trapezoid(NULL, cx, CF_CY, w, hl, hr, z, dark, C2D_Color32(230, 165, 30, 255));
@@ -1799,10 +1815,10 @@ void gfx_render_coverflow_top(const PlaybackViewModel* playback, const int* albu
     // Nombre y artista del álbum enfocado
     const LibAlbum* a = (center >= 0 && center < count) ? library_album(albums[center]) : NULL;
     if (center >= 0 && center < count && albums[center] < 0) {
-        bool fav = albums[center] == LIB_FAV, pl = LIB_IS_PL(albums[center]);
-        int n = pl ? playlists_size(LIB_PL_INDEX(albums[center])) : fav ? s_fav_songs : s_all_songs;
+        bool fav = albums[center] == LIB_FAV, bg = albums[center] == LIB_BG, pl = LIB_IS_PL(albums[center]);
+        int n = pl ? playlists_size(LIB_PL_INDEX(albums[center])) : bg ? s_bg_songs : fav ? s_fav_songs : s_all_songs;
         char fit[128];
-        fit_text(pl ? playlists_name(LIB_PL_INDEX(albums[center])) : fav ? L("Favoritos") : L("Todas las canciones"), 0.55f,
+        fit_text(pl ? playlists_name(LIB_PL_INDEX(albums[center])) : bg ? L("Listas para segundo plano") : fav ? L("Favoritos") : L("Todas las canciones"), 0.55f,
                  360, fit, sizeof(fit));
         draw_text_centered_z(SCREEN_TOP_W / 2.0f, 172, 0.7f, 0.55f, theme->text_primary, fit);
         char sub[64];
@@ -2091,8 +2107,8 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 76 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 40, 40 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 76, 120 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 40, 40, 40 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
 static const float s_set_tab_x[SETTINGS_PAGES] = { 140, 196 };
@@ -2228,6 +2244,16 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
                              st->bg_running ? C2D_Color32(255, 255, 255, 255) : theme->text_secondary, state);
         draw_text_fit(SET_ROW_X + 12, by + 23, 0.34f, theme->text_muted,
                       "SELECT + A: pausa - X: siguiente - Y: anterior - B: salir", SET_ROW_W - 24);
+
+        // Lo convertido: verlo o borrarlo
+        float my = s_set_row_y[SETTINGS_ROW_BGMUSIC];
+        draw_text(SET_ROW_X + 12, my + 3, 0.45f, theme->text_primary, "Música de segundo plano");
+        icon_playlist(SET_ROW_X + SET_ROW_W - 20, my + 12, 12, theme->accent);
+        char info[96];
+        if (st->bg_songs > 0)
+            snprintf(info, sizeof(info), L("%d canciones listas, ocupan %d MB"), st->bg_songs, st->bg_mb);
+        else snprintf(info, sizeof(info), "%s", L("Elige un álbum en Local y pulsa Y"));
+        draw_text_fit(SET_ROW_X + 12, my + 23, 0.34f, theme->text_muted, info, SET_ROW_W - 24);
         draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
                            "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
         return;

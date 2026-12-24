@@ -3,7 +3,7 @@
 //
 // Luma3DS lo carga desde sdmc:/luma/sysmodules/000401300053D502.cxi cuando Sound3DS lo
 // lanza por pm:app. No decodifica nada: lee WAV (IMA ADPCM o PCM de 16 bits) de
-// sdmc:/3ds/sound3ds/bg/music/ (o las muestras de bg/) y se lo entrega a CSND, que mezcla por hardware encima del
+// sdmc:/3ds/sound3ds/bg/store/ (o las muestras de bg/) y se lo entrega a CSND, que mezcla por hardware encima del
 // audio del juego (el juego usa el DSP). Controles: SELECT + A pausa, X siguiente,
 // Y anterior, B salir. Deja un registro en sdmc:/3ds/sound3ds/bg.log.
 
@@ -16,7 +16,9 @@
 #include "wavread.h"
 
 #define BG_DIR      "sdmc:/3ds/sound3ds/bg"
-#define BG_MUSIC    BG_DIR "/music"       // lista preparada por Sound3DS (source/bgconv.c)
+#define BG_STORE    BG_DIR "/store"       // canciones convertidas
+#define BG_QUEUE    BG_DIR "/queue.txt"   // cuáles tocar y en qué orden
+#define BG_RELOAD   BG_DIR "/reload"      // lo crea Sound3DS al cambiar la lista
 #define BG_LOG      "sdmc:/3ds/sound3ds/bg.log"
 #define BG_SERVICE  "s3ds:bg"
 #define BG_ACTIVE   BG_DIR "/active"      // lo crea Sound3DS al activar; sin él, no se toca nada
@@ -108,10 +110,24 @@ static void scan_dir(const char* dir) {
     qsort(s_tracks, (size_t)s_track_count, sizeof(s_tracks[0]), cmp_names);
 }
 
-// La lista preparada; si no hay, las melodías de muestra
+// La lista elegida en Sound3DS (source/bgstore.c); si no hay, las melodías de muestra
 static void scan_tracks(void) {
-    scan_dir(BG_MUSIC);
-    if (s_track_count == 0) scan_dir(BG_DIR);
+    s_track_count = 0;
+    s_music_dir = BG_STORE;
+    bool complete = false;
+    FILE* f = fopen(BG_QUEUE, "r");
+    if (f) {
+        char line[128];
+        if (fgets(line, sizeof(line), f) && strncmp(line, "S3BGQUEUE1", 10) == 0)
+            while (fgets(line, sizeof(line), f)) {
+                line[strcspn(line, "\r\n")] = 0;
+                if (strcmp(line, "END") == 0) { complete = true; break; }
+                if (line[0] && s_track_count < MAX_TRACKS)
+                    snprintf(s_tracks[s_track_count++], sizeof(s_tracks[0]), "%s", line);
+            }
+        fclose(f);
+    }
+    if (!complete || s_track_count == 0) scan_dir(BG_DIR);
 }
 
 // Abre una canción de la carpeta de donde salió la lista
@@ -526,6 +542,13 @@ int main(void) {
             FILE* af = fopen(BG_ACTIVE, "r");
             if (af) fclose(af);
             else quit = user_quit = true;
+            if (!quit && (af = fopen(BG_RELOAD, "r"))) {
+                fclose(af);
+                remove(BG_RELOAD);
+                scan_tracks();
+                blog("lista nueva: %d canciones", s_track_count);
+                play_track(0);
+            }
         }
 
         if (have_hid) {

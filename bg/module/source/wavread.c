@@ -72,7 +72,9 @@ bool wav_open(const char* path) {
             s_data_start = (uint32_t)ftell(s_file);
             s_data_size = size;
             g_wav.frames = s_adpcm ? size / s_align * s_spb : size / (2 * g_wav.channels);
-            if (s_adpcm && fact && fact < g_wav.frames) g_wav.frames = fact;
+            // `fact` descuenta el relleno del último bloque. libsndfile lo escribe mal en
+            // estéreo (la mitad): solo se le cree si cae dentro del último bloque.
+            if (s_adpcm && fact < g_wav.frames && fact + s_spb > g_wav.frames) g_wav.frames = fact;
             return g_wav.frames > 0;
         }
         if (fseek(s_file, (long)(size - used + (size & 1)), SEEK_CUR) != 0) goto bad;

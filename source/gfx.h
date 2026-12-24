@@ -176,6 +176,7 @@ typedef struct {
     // (Local: la biblioteca ya está en memoria, así que no se copia y la lista no tiene
     // el límite de MAX_LIST_ITEMS)
     void (*row_text)(int idx, const char** title, const char** artist);
+    bool (*row_bg)(int idx);   // Local: la canción tiene versión para el segundo plano
 } SearchViewModel;
 
 // Geometría de la lista según haya pestañas o no
@@ -230,10 +231,11 @@ typedef struct {
 // Dos páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
 // cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir y
 // modo segundo plano (experimental).
-#define SETTINGS_ROWS 7
+#define SETTINGS_ROWS 8
 #define SETTINGS_PAGES 2
 #define SETTINGS_ROW_SLEEP 5
 #define SETTINGS_ROW_BG 6
+#define SETTINGS_ROW_BGMUSIC 7
 #define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
 #define SETTINGS_PAGE_FIRST(page) ((page) == 1 ? SETTINGS_ROW_SLEEP : 0)
 #define SETTINGS_PAGE_LAST(page) ((page) == 1 ? SETTINGS_ROWS - 1 : SETTINGS_ROW_SLEEP - 1)
@@ -280,6 +282,8 @@ typedef struct {
     int sleep_left_s;    // segundos que le quedan (si corre por tiempo)
     bool bg_available;   // la compilación trae el módulo de segundo plano
     bool bg_running;     // el módulo está corriendo
+    int bg_songs;        // canciones convertidas y lo que ocupan
+    int bg_mb;
 } SettingsViewModel;
 
 // Inicializa subsistemas gráficos de 3DS y buffers de texto
@@ -308,6 +312,7 @@ void gfx_render_coverflow_top(const PlaybackViewModel* playback, const int* albu
 // Canciones de los álbumes virtuales "Todas las canciones" (LIB_ALL) y "Favoritos" (LIB_FAV)
 void gfx_set_all_songs_count(int n);
 void gfx_set_fav_songs_count(int n);
+void gfx_set_bg_songs_count(int n);
 
 // Escaneo de la biblioteca en curso: canciones encontradas (-1 = no se está escaneando)
 void gfx_set_library_scanning(int found);
