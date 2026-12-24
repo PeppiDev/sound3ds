@@ -273,6 +273,8 @@ static const char* const s_pairs[][2] = {
     {"%d versiones borradas", "%d versions deleted"},
     {"Versión de segundo plano borrada", "Background version deleted"},
     {"Está sonando en segundo plano: no se pudo borrar", "It's playing in the background: couldn't delete it"},
+    {"Letras recibidas: %d", "Lyrics received: %d"},
+    {"Buscando letras en el PC", "Getting lyrics from the PC"},
     {"%d para segundo plano en camino", "%d for background mode on the way"},
     {"Falta la canción de %.60s", "Missing the song for %.60s"},
     {"Segundo plano: %d canciones listas", "Background mode: %d songs ready"},

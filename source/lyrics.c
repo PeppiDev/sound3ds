@@ -504,12 +504,17 @@ void lyrics_request(const char* path) {
     s_pending = path[0] != 0;
 }
 
+void lyrics_reload(void) {
+    if (s_want[0]) s_pending = true;   // la que se ve sigue hasta tener la nueva
+}
+
 void lyrics_poll(void) {
     if (s_thread && s_done) {
         threadJoin(s_thread, U64_MAX);
         threadFree(s_thread);
         s_thread = NULL;
         if (strcmp(s_job, s_want) == 0) {
+            if (s_have) lyrics_free(&s_cur);
             s_cur = s_new;
             s_have = s_new_ok;
             s_gen++;

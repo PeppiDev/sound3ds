@@ -197,6 +197,7 @@ typedef struct {
     char username[96];   // cuenta conectada (o "usuario @ servidor")
     char error[96];
     int light;           // versiones para el segundo plano puestas en cola
+    int lyrics;          // letras puestas en cola
 } ReceiveResult;
 
 // Procesa el texto de un QR: la lista de canciones (van a la cola de descargas, a
@@ -237,6 +238,7 @@ bool network_download_take_message(char* out, size_t out_sz);
 
 // true una vez tras descargar algo nuevo (hay que volver a escanear la biblioteca)
 bool network_download_take_library_changed(void);
+bool network_download_take_lyrics_changed(void);      // llegó un .lrc: volver a buscar la letra
 bool network_download_take_playlists_changed(void);   // llegó un .m3u: recargar las playlists
 
 // Ruta donde queda (o quedaría) la pista descargada y si ya existe

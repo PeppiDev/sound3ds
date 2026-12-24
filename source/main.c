@@ -1587,6 +1587,7 @@ static void update_scan(float dt) {
         } else if (st == NET_JOB_DONE) {
             if (r.queued == 0 && r.light > 0)
                 snprintf(vm->title, sizeof(vm->title), L("%d para segundo plano en camino"), r.light);
+            else if (r.queued == 0 && r.lyrics > 0) snprintf(vm->title, sizeof(vm->title), "Buscando letras en el PC");
             else if (r.queued > 0) snprintf(vm->title, sizeof(vm->title), L("%d canciones en camino"), r.queued);
             else snprintf(vm->title, sizeof(vm->title), "Ya estaban todas en la SD");
             if (r.existing > 0) snprintf(vm->line1, sizeof(vm->line1), L("%d ya estaban en la SD"), r.existing);
@@ -3954,6 +3955,7 @@ int main(int argc, char* argv[]) {
                 }
                 set_status(dl_msg);
             }
+            if (network_download_take_lyrics_changed()) lyrics_reload();
             if (network_download_take_playlists_changed()) {
                 playlists_init();
                 if (s_mode == MODE_LOCAL && s_local_scanned) playlists_refresh(-1);

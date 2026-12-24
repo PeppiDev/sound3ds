@@ -32,6 +32,7 @@ int lyrics_line_at(const Lyrics* ly, uint32_t ms);
 // --- En segundo plano: la letra de lo que suena ---
 // Pide la de esta canción ("" o NULL = nada). Repetir la misma ruta no hace nada.
 void lyrics_request(const char* song_path);
+void lyrics_reload(void);               // llegó un .lrc: volver a leer la que suena
 void lyrics_poll(void);                 // en cada cuadro
 const Lyrics* lyrics_current(void);     // NULL si no hay o aún se lee
 uint32_t lyrics_generation(void);       // cambia con cada letra (para rehacer el dibujo)

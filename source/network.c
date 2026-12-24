@@ -1946,6 +1946,7 @@ static struct {
     char message[128];
     volatile bool message_new;
     volatile bool library_changed;
+    volatile bool lyrics_changed;      // llegó un .lrc
     volatile bool playlists_changed;   // llegó un .m3u desde Sound3DS Share
 } s_dl;
 
@@ -1991,6 +1992,12 @@ static bool dl_is_playlist_name(const char* name) {
     return (n > 4 && strcasecmp(name + n - 4, ".m3u") == 0) || (n > 5 && strcasecmp(name + n - 5, ".m3u8") == 0);
 }
 
+// Letra que manda Sound3DS Share: "<canción>.lrc", al lado de la canción
+static bool dl_is_lyrics_name(const char* name) {
+    size_t n = strlen(name);
+    return n > 4 && strcasecmp(name + n - 4, ".lrc") == 0;
+}
+
 // Versión para el segundo plano que manda Sound3DS Share: "<canción>.mp3.s3bg". Va al
 // almacén, enlazada a sdmc:/music/<canción>.mp3 (la lista de Share trae primero las normales).
 #define BG_EXT ".s3bg"
@@ -2020,8 +2027,8 @@ static bool dl_pick_path(const DlItem* it, char* path, size_t path_sz, bool* alr
     if (it->direct) {
         // Del PC: mismo nombre que en el PC; si ya está en la SD se salta
         snprintf(path, path_sz, "%s/%s", it->dir, it->t.title);
-        // Una playlist enviada de nuevo reemplaza a la anterior (puede traer cambios)
-        *already = !dl_is_playlist_name(it->t.title) && file_exists(path);
+        // Una playlist o una letra enviada de nuevo reemplaza a la anterior (puede traer cambios)
+        *already = !dl_is_playlist_name(it->t.title) && !dl_is_lyrics_name(it->t.title) && file_exists(path);
         return !*already;
     }
     const char* ext = it->t.kind == STREAM_HLS_AAC ? "aac" : "mp3";
@@ -2426,7 +2433,7 @@ static DlOutcome dl_direct(const DlItem* it, char* msg, size_t msg_sz) {
     }
     bool closed = fclose(f) == 0;
     bool playlist = dl_is_playlist_name(it->t.title);
-    if (res == CURLE_OK && closed && playlist) remove(path);   // rename no reemplaza en la SD
+    if (res == CURLE_OK && closed && (playlist || dl_is_lyrics_name(it->t.title))) remove(path);   // rename no reemplaza en la SD
     if (res == CURLE_OK && closed && rename(part, path) == 0) {
         struct stat st;
         if (light && stat(path, &st) == 0) bgstore_add(dl_light_key(it), (u32)st.st_size);
@@ -2549,6 +2556,15 @@ static void dl_finish_item_locked(const DlItem* it, DlOutcome r, const char* msg
     if (r == DLO_OK || r == DLO_ALREADY) g->ok++;
     else g->skipped++;
     if (--g->remaining > 0) return;
+    if (strncmp(g->id, "ly", 2) == 0) {
+        // Que alguna no tenga letra es normal: no es un error
+        if (g->ok > 0) {
+            snprintf(s_dl.message, sizeof(s_dl.message), L("Letras recibidas: %d"), g->ok);
+            s_dl.message_new = true;
+        }
+        *g = s_dl.groups[--s_dl.group_count];
+        return;
+    }
     if (strncmp(g->id, "bg", 2) == 0) {
         if (g->skipped == 0) snprintf(s_dl.message, sizeof(s_dl.message), L("Segundo plano: %d canciones listas"), g->ok);
         else snprintf(s_dl.message, sizeof(s_dl.message), L("Segundo plano: %d de %d canciones listas"), g->ok, g->total);
@@ -2602,6 +2618,7 @@ static void dl_worker(void* arg) {
         }
         if (r == DLO_OK) {
             if (s_dl.current.direct && dl_is_playlist_name(s_dl.current.t.title)) s_dl.playlists_changed = true;
+            else if (s_dl.current.direct && dl_is_lyrics_name(s_dl.current.t.title)) s_dl.lyrics_changed = true;
             else if (!s_dl.current.direct || !dl_is_light_name(s_dl.current.t.title)) s_dl.library_changed = true;
         }
         if (s_dl.count > 0) {
@@ -2762,6 +2779,11 @@ static bool recv_light_ext(const char* url) {
     return n > 5 && strncasecmp(url + n - 5, BG_EXT, 5) == 0;
 }
 
+static bool recv_lyrics_ext(const char* url) {
+    size_t n = strcspn(url, "?#");
+    return n > 4 && strncasecmp(url + n - 4, ".lrc", 4) == 0;
+}
+
 static bool recv_audio_ext(const char* url) {
     size_t n = strcspn(url, "?#");
     return (n > 4 && (strncasecmp(url + n - 4, ".mp3", 4) == 0 || strncasecmp(url + n - 4, ".aac", 4) == 0)) ||
@@ -2826,7 +2848,7 @@ static void recv_add_song(const char* url, const char* group) {
     snprintf(it.t.stream_endpoint, sizeof(it.t.stream_endpoint), "%s", url);
     snprintf(it.dir, sizeof(it.dir), "%s", recv_playlist_ext(url) ? PLAYLISTS_DIR : LOCAL_MUSIC_HINT);
     snprintf(it.group, sizeof(it.group), "%s", group);
-    bool light = recv_light_ext(url);
+    bool lyrics = recv_lyrics_ext(url), light = recv_light_ext(url) || lyrics;   // light: no cuenta como canción
     if (!light) s_recv.result.found++;
     if (dl_item_exists(&it)) {
         if (!light) s_recv.result.existing++;
@@ -2841,7 +2863,8 @@ static void recv_add_song(const char* url, const char* group) {
             g->total++;
             g->remaining++;
         }
-        if (light) s_recv.result.light++;
+        if (lyrics) s_recv.result.lyrics++;
+        else if (light) s_recv.result.light++;
         else s_recv.result.queued++;
     }
     LightLock_Unlock(&s_dl.lock);
@@ -2863,11 +2886,13 @@ static void recv_songs(void) {
     ReceiveResult* r = &s_recv.result;
     r->kind = RECV_SONGS;
     dl_lock_init();
-    char group[48], light_group[48];
+    char group[48], light_group[48], lyrics_group[48];
     unsigned long long now = osGetTime();
     snprintf(group, sizeof(group), "pc%llu", now);
     snprintf(light_group, sizeof(light_group), "bg%llu", now);
+    snprintf(lyrics_group, sizeof(lyrics_group), "ly%llu", now);
     recv_group(group);
+    recv_group(lyrics_group);
     recv_group(light_group);
 
     bool list_failed = false;
@@ -2895,6 +2920,7 @@ static void recv_songs(void) {
             char abs[RECV_URL_LEN];
             recv_absolute(line, l, abs, sizeof(abs));
             if (recv_light_ext(abs)) recv_add_song(abs, light_group);
+            else if (recv_lyrics_ext(abs)) recv_add_song(abs, lyrics_group);
             else if (recv_audio_ext(abs) || recv_playlist_ext(abs)) recv_add_song(abs, group);
         }
         free(body.memory);
@@ -2903,14 +2929,16 @@ static void recv_songs(void) {
     LightLock_Lock(&s_dl.lock);
     DlGroup* g = dl_group_locked(group);
     if (g && g->remaining == 0) *g = s_dl.groups[--s_dl.group_count];   // nada nuevo que bajar
+    g = dl_group_locked(lyrics_group);
+    if (g && g->remaining == 0) *g = s_dl.groups[--s_dl.group_count];
     g = dl_group_locked(light_group);
     if (g && g->remaining == 0) *g = s_dl.groups[--s_dl.group_count];
-    if (r->queued + r->light > 0) {
+    if (r->queued + r->light + r->lyrics > 0) {
         s_dl.paused = false;
         dl_save_locked();
     }
     LightLock_Unlock(&s_dl.lock);
-    if (r->queued + r->light > 0) dl_start_worker();
+    if (r->queued + r->light + r->lyrics > 0) dl_start_worker();
 
     if (r->found == 0)
         snprintf(r->error, sizeof(r->error), "%s",
@@ -3039,6 +3067,12 @@ bool network_download_take_message(char* out, size_t out_sz) {
     snprintf(out, out_sz, "%s", s_dl.message);
     s_dl.message_new = false;
     LightLock_Unlock(&s_dl.lock);
+    return true;
+}
+
+bool network_download_take_lyrics_changed(void) {
+    if (!s_dl.lyrics_changed) return false;
+    s_dl.lyrics_changed = false;
     return true;
 }
 
