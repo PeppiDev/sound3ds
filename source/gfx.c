@@ -118,7 +118,8 @@ static C2D_Font pick_font(const char* str) {
         uint32_t cp;
         ssize_t units = decode_utf8(&cp, p);
         if (units <= 0) return NULL;
-        if (cp >= 0x20 && C2D_FontGlyphIndexFromCodePoint(s_ui_font, cp) == alt) return NULL;
+        // El glifo de "falta este carácter" es el propio '?'
+        if (cp >= 0x20 && cp != '?' && C2D_FontGlyphIndexFromCodePoint(s_ui_font, cp) == alt) return NULL;
         p += units;
     }
     return s_ui_font;
@@ -1496,64 +1497,100 @@ void gfx_render_playlist_top(const PlaylistTopViewModel* pl, const PlaybackViewM
     draw_mascot(358, py + 46, 0.6f, mascot, theme);
 }
 
+// Párrafo con viñeta en varias líneas; devuelve la altura siguiente
+static float draw_note(float y, const char* text, const UITheme* theme) {
+    const float scale = 0.40f, w = SCREEN_BOT_W - 66;
+    fill_circle(27, y + 7, 0.6f, 2.0f, theme->accent);
+    const char* rest = L(text);
+    for (int n = 0; *rest && n < 4; n++) {
+        char line[160];
+        fit_text(rest, scale, w, line, sizeof(line));
+        size_t len = strlen(line);
+        if (len < strlen(rest)) {   // no cupo entero: cortar en el último espacio
+            if (len >= 3) line[len - 3] = 0;
+            char* sp = strrchr(line, ' ');
+            if (sp) *sp = 0;
+        }
+        draw_text(35, y, scale, theme->text_secondary, line);
+        rest += strlen(line);
+        while (*rest == ' ') rest++;
+        y += 13;
+    }
+    return y + 3;
+}
+
 void gfx_render_dialog_bottom(const DialogViewModel* d, bool touch_down, int touch_x, int touch_y) {
     const UITheme* theme = theme_get_current();
     C2D_TargetClear(s_gfx.bottomTarget, theme->bg_bottom);
     C2D_SceneBegin(s_gfx.bottomTarget);
 
-    fill_round_rect(16, 40, SCREEN_BOT_W - 32, 168, 12, 0.5f, theme->panel_bg);
-    C2D_DrawRectSolid(28, 72, 0.55f, SCREEN_BOT_W - 56, 1, theme->panel_border);
-    if (d->account_icon) {
-        // Silueta de persona: cabeza y hombros
-        fill_circle(38, 54, 0.6f, 4.5f, theme->accent);
-        fill_round_rect(31, 60, 14, 8, 4, 0.6f, theme->accent);
+    const float btn_y = d->note_count ? DIALOG_TALL_BTN_Y : DIALOG_BTN_Y;
+    if (d->note_count) {
+        fill_round_rect(10, 4, SCREEN_BOT_W - 20, 232, 12, 0.5f, theme->panel_bg);
+        draw_text_centered(SCREEN_BOT_W / 2.0f, 10, 0.52f, theme->text_primary, d->title);
+        C2D_DrawRectSolid(22, 30, 0.55f, SCREEN_BOT_W - 44, 1, theme->panel_border);
+        float y = 36;
+        for (int i = 0; i < d->note_count; i++) y = draw_note(y, d->notes[i], theme);
+        fill_round_rect(24, DIALOG_CHECK_Y + 2, 14, 14, 4, 0.55f, d->checked ? theme->accent : theme->control_btn_bg);
+        if (d->checked) icon_check(31, DIALOG_CHECK_Y + 9, 8, C2D_Color32(255, 255, 255, 255));
+        char label[64];
+        snprintf(label, sizeof(label), "(Y) %s", L("No volver a mostrar"));
+        draw_text(45, DIALOG_CHECK_Y + 2, 0.42f, theme->text_primary, label);
     } else {
-        icon_download(38, 58, 16, theme->accent);
-    }
-    draw_text_fit(52, 50, 0.52f, theme->text_primary, d->title, SCREEN_BOT_W - 84);
-    if (d->progress) {
-        draw_text_fit(32, 82, 0.44f, theme->text_secondary, d->body, SCREEN_BOT_W - 64);
-        if (d->detail[0]) draw_text_fit(32, 100, 0.40f, theme->text_muted, d->detail, SCREEN_BOT_W - 116);
-        const float bx = 32, bw = SCREEN_BOT_W - 64, by = 122, bh = 8;
-        fill_round_rect(bx, by, bw, bh, 4, 0.55f, theme->control_btn_bg);
-        if (d->fraction >= 0.0f) {
-            float w = bw * (d->fraction > 1.0f ? 1.0f : d->fraction);
-            if (w >= 8) fill_round_rect(bx, by, w, bh, 4, 0.6f, theme->accent);
-            char pct[16];
-            snprintf(pct, sizeof(pct), "%d%%", (int)(d->fraction * 100.0f));
-            draw_text(bx + bw - 34, 100, 0.44f, theme->text_primary, pct);
+        fill_round_rect(16, 40, SCREEN_BOT_W - 32, 168, 12, 0.5f, theme->panel_bg);
+        C2D_DrawRectSolid(28, 72, 0.55f, SCREEN_BOT_W - 56, 1, theme->panel_border);
+        if (d->account_icon) {
+            // Silueta de persona: cabeza y hombros
+            fill_circle(38, 54, 0.6f, 4.5f, theme->accent);
+            fill_round_rect(31, 60, 14, 8, 4, 0.6f, theme->accent);
+        } else {
+            icon_download(38, 58, 16, theme->accent);
         }
-        // Un brillo que recorre la barra: se nota que sigue vivo aunque el número no cambie
-        float t = (float)(osGetTime() % 1600) / 1600.0f;
-        float glow = d->fraction < 0.0f ? 60.0f : 14.0f;
-        fill_round_rect(bx + (bw - glow) * (0.5f - 0.5f * cosf(t * 6.2831853f)), by, glow, bh, 4, 0.65f,
-                        d->fraction < 0.0f ? theme->accent : C2D_Color32(255, 255, 255, 90));
+        draw_text_fit(52, 50, 0.52f, theme->text_primary, d->title, SCREEN_BOT_W - 84);
+        if (d->progress) {
+            draw_text_fit(32, 82, 0.44f, theme->text_secondary, d->body, SCREEN_BOT_W - 64);
+            if (d->detail[0]) draw_text_fit(32, 100, 0.40f, theme->text_muted, d->detail, SCREEN_BOT_W - 116);
+            const float bx = 32, bw = SCREEN_BOT_W - 64, by = 122, bh = 8;
+            fill_round_rect(bx, by, bw, bh, 4, 0.55f, theme->control_btn_bg);
+            if (d->fraction >= 0.0f) {
+                float w = bw * (d->fraction > 1.0f ? 1.0f : d->fraction);
+                if (w >= 8) fill_round_rect(bx, by, w, bh, 4, 0.6f, theme->accent);
+                char pct[16];
+                snprintf(pct, sizeof(pct), "%d%%", (int)(d->fraction * 100.0f));
+                draw_text(bx + bw - 34, 100, 0.44f, theme->text_primary, pct);
+            }
+            // Un brillo que recorre la barra: se nota que sigue vivo aunque el número no cambie
+            float t = (float)(osGetTime() % 1600) / 1600.0f;
+            float glow = d->fraction < 0.0f ? 60.0f : 14.0f;
+            fill_round_rect(bx + (bw - glow) * (0.5f - 0.5f * cosf(t * 6.2831853f)), by, glow, bh, 4, 0.65f,
+                            d->fraction < 0.0f ? theme->accent : C2D_Color32(255, 255, 255, 90));
+        }
+        // Cuerpo en hasta dos líneas: se corta en el último espacio que quepa
+        char line1[128], line2[128] = "";
+        fit_text(d->body, 0.44f, SCREEN_BOT_W - 64, line1, sizeof(line1));
+        size_t used = strlen(line1);
+        if (used >= 3 && strcmp(line1 + used - 3, "...") == 0) {
+            line1[used - 3] = '\0';
+            char* sp = strrchr(line1, ' ');
+            if (sp) *sp = '\0';
+            const char* rest = L(d->body) + strlen(line1);
+            while (*rest == ' ') rest++;
+            fit_text(rest, 0.44f, SCREEN_BOT_W - 64, line2, sizeof(line2));
+        }
+        if (!d->progress) draw_text(32, 88, 0.44f, theme->text_secondary, line1);
+        if (!d->progress && line2[0]) draw_text(32, 108, 0.44f, theme->text_secondary, line2);
     }
-    // Cuerpo en hasta dos líneas: se corta en el último espacio que quepa
-    char line1[128], line2[128] = "";
-    fit_text(d->body, 0.44f, SCREEN_BOT_W - 64, line1, sizeof(line1));
-    size_t used = strlen(line1);
-    if (used >= 3 && strcmp(line1 + used - 3, "...") == 0) {
-        line1[used - 3] = '\0';
-        char* sp = strrchr(line1, ' ');
-        if (sp) *sp = '\0';
-        const char* rest = L(d->body) + strlen(line1);
-        while (*rest == ' ') rest++;
-        fit_text(rest, 0.44f, SCREEN_BOT_W - 64, line2, sizeof(line2));
-    }
-    if (!d->progress) draw_text(32, 88, 0.44f, theme->text_secondary, line1);
-    if (!d->progress && line2[0]) draw_text(32, 108, 0.44f, theme->text_secondary, line2);
 
     for (int k = 0; k < 2; k++) {
         if (!(k == 0 ? d->yes : d->no)[0]) continue;
         float bx = k == 0 ? DIALOG_YES_X : DIALOG_NO_X;
-        bool pressed = touch_down && touch_x >= bx && touch_x <= bx + DIALOG_BTN_W && touch_y >= DIALOG_BTN_Y &&
-                       touch_y <= DIALOG_BTN_Y + DIALOG_BTN_H;
+        bool pressed = touch_down && touch_x >= bx && touch_x <= bx + DIALOG_BTN_W && touch_y >= btn_y &&
+                       touch_y <= btn_y + DIALOG_BTN_H;
         u32 bg = pressed ? theme->accent_active : (k == 0 ? theme->accent : theme->control_btn_bg);
-        fill_round_rect(bx, DIALOG_BTN_Y, DIALOG_BTN_W, DIALOG_BTN_H, 9, 0.5f, bg);
+        fill_round_rect(bx, btn_y, DIALOG_BTN_W, DIALOG_BTN_H, 9, 0.5f, bg);
         char label[48];
         snprintf(label, sizeof(label), "%s %s", k == 0 ? "(A)" : "(B)", L(k == 0 ? d->yes : d->no));
-        draw_text_centered(bx + DIALOG_BTN_W / 2.0f, DIALOG_BTN_Y + 9, 0.44f,
+        draw_text_centered(bx + DIALOG_BTN_W / 2.0f, btn_y + 9, 0.44f,
                            k == 0 ? C2D_Color32(255, 255, 255, 255) : theme->text_primary, label);
     }
 }
@@ -2235,7 +2272,7 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         // Segundo plano: lanza el módulo que sigue tocando sobre otros juegos
         float by = s_set_row_y[SETTINGS_ROW_BG];
         draw_text(SET_ROW_X + 12, by + 3, 0.45f, st->bg_available ? theme->text_primary : theme->text_muted,
-                  "Segundo plano (experimental)");
+                  "Segundo plano (beta)");
         const char* state = !st->bg_available ? "No incluido" : st->bg_running ? "Detener" : "Iniciar";
         float sw = text_width(L(state), 0.40f) + 18;
         fill_round_rect(SET_ROW_X + SET_ROW_W - 10 - sw, by + 3, sw, 16, 6, 0.55f,

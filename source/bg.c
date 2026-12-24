@@ -19,10 +19,7 @@
 // Los deja scripts/build_bg.sh en data/ (bin2o). Débiles: sin ellos la app compila igual.
 extern const u8 s3dsbg_cxi_bin[] __attribute__((weak));
 extern const u8 s3dsbg_cxi_bin_end[] __attribute__((weak));
-extern const u8 bgtest_wav_bin[] __attribute__((weak));
-extern const u8 bgtest_wav_bin_end[] __attribute__((weak));
-extern const u8 bgtest2_wav_bin[] __attribute__((weak));
-extern const u8 bgtest2_wav_bin_end[] __attribute__((weak));
+
 
 Result svcControlService(u32 op, ...);
 #define SERVICEOP_STEAL_CLIENT_SESSION 0
@@ -80,19 +77,6 @@ static bool write_if_changed(const char* path, const u8* data, size_t len) {
     }
     if (!ok) remove(tmp);
     return ok;
-}
-
-static bool dir_has_wav(const char* dir) {
-    DIR* d = opendir(dir);
-    if (!d) return false;
-    struct dirent* e;
-    bool any = false;
-    while (!any && (e = readdir(d))) {
-        size_t n = strlen(e->d_name);
-        any = n > 4 && strcasecmp(e->d_name + n - 4, ".wav") == 0;
-    }
-    closedir(d);
-    return any;
 }
 
 // ---------------------------------------------------------------------------
@@ -436,15 +420,9 @@ BgResult bg_start(unsigned long* code) {
 
     phase("Iniciando la música");
     bgstore_migrate();
-    // Prueba de concepto: sin canciones preparadas, deja las de muestra
-    u64 first;
-    if (bgstore_queue_load(&first, 1) == 0 && !dir_has_wav(BG_DIR)) {
-        if (bgtest_wav_bin && &bgtest_wav_bin_end[0] > &bgtest_wav_bin[0])
-            write_if_changed(BG_DIR "/01 Melodia.wav", bgtest_wav_bin, (size_t)(bgtest_wav_bin_end - bgtest_wav_bin));
-        if (bgtest2_wav_bin && &bgtest2_wav_bin_end[0] > &bgtest2_wav_bin[0])
-            write_if_changed(BG_DIR "/02 Melodia rapida.wav", bgtest2_wav_bin,
-                             (size_t)(bgtest2_wav_bin_end - bgtest2_wav_bin));
-    }
+    // Melodías de muestra que dejaban las primeras versiones
+    remove(BG_DIR "/01 Melodia.wav");
+    remove(BG_DIR "/02 Melodia rapida.wav");
 
     // El módulo solo toca si el usuario lo pidió (también arranca solo con los juegos
     // preparados): este archivo es la señal. SELECT + B lo borra.

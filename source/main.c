@@ -135,7 +135,7 @@ static bool tabs_available(void) {
 
 // Diálogo Sí / No (descargas pendientes de una sesión anterior o desconectar la cuenta)
 typedef enum { DLG_PENDING_DOWNLOADS, DLG_DISCONNECT, DLG_DISCONNECT_SERVER, DLG_DISCONNECT_BANDCAMP, DLG_DELETE_PLAYLIST, DLG_DELETE_TRACK,
-               DLG_BG_BUSY, DLG_CONV, DLG_CONV_CANCEL, DLG_CONV_DONE, DLG_CONV_RESUME, DLG_BG_CLEAR } DialogKind;
+               DLG_BG_BUSY, DLG_CONV, DLG_CONV_CANCEL, DLG_CONV_DONE, DLG_CONV_RESUME, DLG_BG_CLEAR, DLG_BG_BETA, DLG_BG_BLOCKS } DialogKind;
 static DialogKind s_dialog_kind = DLG_PENDING_DOWNLOADS;
 static bool s_dialog_open = false;
 static DialogViewModel s_dialog;
@@ -218,6 +218,7 @@ static void set_status(const char* msg) {
 }
 
 static void bg_toggle(bool start);
+static void open_dialog(DialogKind kind, const char* title, const char* body, const char* yes, const char* no);
 static void open_bg_music_sheet(void);
 
 static SearchViewModel* view_for(TrackSource src) {
@@ -552,6 +553,30 @@ static void refresh_saved_marks(void) {
         s_sc_view.result_saved[i] = network_download_exists(&s_sc_results.tracks[i]);
 }
 
+// El segundo plano y la app sonarían a la vez (usan salidas de audio distintas). Con el
+// módulo activo no se reproduce aquí: se avisa y se ofrece detenerlo y tocar lo pedido.
+typedef enum { PEND_NONE, PEND_TRACK, PEND_LOCAL, PEND_TOGGLE } PendingPlay;
+static PendingPlay s_pending_play = PEND_NONE;
+static TrackSource s_pending_src;
+static int s_pending_idx;
+#ifdef SOUND3DS_AUTOTEST
+static bool s_fake_bg = false;   // el emulador no puede correr el módulo
+#endif
+
+static bool bg_blocks_play(PendingPlay what, TrackSource src, int idx) {
+    bool on = bg_running();
+#ifdef SOUND3DS_AUTOTEST
+    on = on || s_fake_bg;
+#endif
+    if (!on) return false;
+    s_pending_play = what;
+    s_pending_src = src;
+    s_pending_idx = idx;
+    open_dialog(DLG_BG_BLOCKS, "El segundo plano está activo",
+                "Las dos músicas sonarían a la vez. ¿Detenerlo y escuchar aquí?", "Detener", "Cancelar");
+    return true;
+}
+
 static void finish_start(bool started) {
     if (!started) {
         s_playback.is_playing = false;
@@ -696,6 +721,7 @@ static void show_local_track(int pos) {
 
 static void play_local(int pos) {
     if (pos < 0 || pos >= s_local_queue_n) return;
+    if (bg_blocks_play(PEND_LOCAL, SRC_LOCAL, pos)) return;
     if (IS_LOCAL_RADIO(s_local_queue[pos])) {
         play_radio(pos);
         return;
@@ -755,6 +781,7 @@ static void play_radio(int pos) {
 static void play_track(TrackSource src, int idx) {
     SearchViewModel* v = view_for(src);
     if (idx < 0 || idx >= v->total_results) return;
+    if (bg_blocks_play(PEND_TRACK, src, idx)) return;
     if (src == SRC_LOCAL) {
         // La cola pasa a ser el álbum enfocado; en "Todas las canciones", toda la
         // biblioteca que coincide con el filtro
@@ -1006,6 +1033,7 @@ static void toggle_play_pause(void) {
         if (src == SRC_LOCAL && s_playback.stream_error && s_local_queue_pos >= 0) play_local(s_local_queue_pos);
         else play_track(src, s_playback.stream_error && v->selected_index >= 0 ? v->selected_index : v->cursor);
     } else {
+        if (bg_blocks_play(PEND_TOGGLE, SRC_NONE, 0)) return;
         audio_play();
         s_playback.is_playing = true;
     }
@@ -1671,13 +1699,43 @@ static void open_dialog(DialogKind kind, const char* title, const char* body, co
     s_dialog_open = true;
 }
 
-static void bg_toggle(bool start) {
+static void bg_op_start(bool start) {
     if (!bg_op_begin(start)) return;
     // La música pasa al módulo: la de la app se pausa al terminar (ver bg_poll)
     aptSetHomeAllowed(false);   // son unos segundos; que no quede a medias
     open_dialog(DLG_BG_BUSY, start ? "Activando el segundo plano" : "Deteniendo el segundo plano", "", "", "");
     s_dialog.progress = true;
     s_dialog.fraction = -1.0f;
+}
+
+// ¿Queda alguna canción de la lista elegida?
+static bool bg_has_music(void) {
+    static u64 q[BG_QUEUE_MAX];
+    int n = bgstore_queue_load(q, BG_QUEUE_MAX);
+    for (int i = 0; i < n; i++) if (bgstore_has(q[i])) return true;
+    return false;
+}
+
+// Activa (con el aviso de beta, salvo que se haya pedido no verlo más) o detiene
+static void bg_toggle(bool start) {
+    if (bg_op_busy()) return;
+    if (!start) { bg_op_start(false); return; }
+    if (!bg_available()) { set_status("Esta versión no trae el modo segundo plano"); return; }
+    if (!bg_has_music()) {
+        set_status("Primero elige la música: en Local, abre un álbum y pulsa Y");
+        return;
+    }
+    if (g_settings.bg_warned) { bg_op_start(true); return; }
+    open_dialog(DLG_BG_BETA, "Segundo plano: función en beta", "", "Activar", "Cancelar");
+    static const char* const notes[] = {
+        "Puede fallar, cortarse o colgar la consola: guarda tu partida seguido.",
+        "Funciona con muchos juegos, pero no con todos.",
+        "En 2DS y 3DS (no New), los juegos grandes como Smash Bros. reinician la consola al abrir y cerrar: "
+        "la música se corta un momento y vuelve sola.",
+        "Puede haber tirones cuando un juego carga.",
+    };
+    s_dialog.note_count = (int)(sizeof(notes) / sizeof(notes[0]));
+    for (int i = 0; i < s_dialog.note_count; i++) s_dialog.notes[i] = notes[i];
 }
 
 static void bg_result_status(BgResult r, unsigned long code) {
@@ -1759,6 +1817,7 @@ static void conv_result(const BgConvStatus* st) {
 static void bg_poll(void) {
     // Los demás diálogos llenan s_dialog campo por campo: aquí se decide si lleva barra
     s_dialog.progress = s_dialog_kind == DLG_BG_BUSY || s_dialog_kind == DLG_CONV;
+    if (s_dialog_kind != DLG_BG_BETA) s_dialog.note_count = 0;
     BgResult r;
     unsigned long code;
     if (bg_op_take(false, &r, &code)) {
@@ -1766,6 +1825,14 @@ static void bg_poll(void) {
         if (s_dialog_open && s_dialog_kind == DLG_BG_BUSY) s_dialog_open = false;
         s_settings_vm.bg_running = bg_running();
         bg_result_status(r, code);
+        // Se detuvo para escuchar aquí: tocar lo que se había pedido
+        PendingPlay p = s_pending_play;
+        s_pending_play = PEND_NONE;
+        if (r == BG_STOPPED) {
+            if (p == PEND_TRACK) play_track(s_pending_src, s_pending_idx);
+            else if (p == PEND_LOCAL) play_local(s_pending_idx);
+            else if (p == PEND_TOGGLE) toggle_play_pause();
+        }
     } else if (bg_op_busy() && s_dialog_open && s_dialog_kind == DLG_BG_BUSY) {
         const char* text;
         int step, steps;
@@ -2446,6 +2513,22 @@ static void handle_dialog_event(const UIEvent* ev) {
             if (yes && bgconv_resume()) conv_open_progress();
             else if (no) bgconv_discard();
             return;
+        case DLG_BG_BETA:
+            if (ev->type == UI_ACTION_DIALOG_CHECK) s_dialog.checked = !s_dialog.checked;
+            if (yes || no) s_dialog_open = false;
+            if (yes) {
+                if (s_dialog.checked) {
+                    g_settings.bg_warned = true;
+                    settings_save();
+                }
+                bg_op_start(true);
+            }
+            return;
+        case DLG_BG_BLOCKS:
+            if (yes || no) s_dialog_open = false;
+            if (yes) bg_op_start(false);
+            else if (no) s_pending_play = PEND_NONE;
+            return;
         case DLG_BG_CLEAR:
             if (yes || no) s_dialog_open = false;
             if (yes) bg_clear_confirmed();
@@ -2851,6 +2934,49 @@ static void autotest_step(void) {
             UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_BG };
             handle_settings_event(&ev);
             dlog("autotest bg: disponible=%d corriendo=%d ocupado=%d", (int)bg_available(), (int)bg_running(), (int)bg_op_busy());
+            stage = 99;
+        }
+        return;
+    }
+    // "bgui": avisos del segundo plano (el emulador no corre el módulo: se simula activo)
+    if (strcmp(query, "bgui") == 0) {
+        static u64 at = 0;
+        if (stage == 1 && now - t0 > 4000 && s_local_scanned) {
+            bg_toggle(true);
+            dlog("autotest bgui: sin musica -> dialogo=%d (%s)", (int)s_dialog_open, s_playback.status_msg);
+            u64 key = bgstore_key(s_local_all[0].path, s_local_all[0].file_size);
+            bgstore_add(key, 1);
+            bgstore_queue_save(&key, 1);
+            bg_toggle(true);
+            stage = 2; at = now;
+        } else if (stage == 2 && now - at > 5000) {
+            UIEvent ev = { .type = UI_ACTION_DIALOG_CHECK };
+            handle_dialog_event(&ev);
+            stage = 3; at = now;
+        } else if (stage == 3 && now - at > 4000) {
+            UIEvent ev = { .type = UI_ACTION_DIALOG_YES };
+            handle_dialog_event(&ev);
+            dlog("autotest bgui: activar ocupado=%d no_mostrar=%d", (int)bg_op_busy(), (int)g_settings.bg_warned);
+            stage = 4; at = now;
+        } else if (stage == 4 && !bg_op_busy() && now - at > 1000) {
+            s_fake_bg = true;
+            enter_mode(MODE_LOCAL);
+            play_track(SRC_LOCAL, 0);
+            dlog("autotest bgui: bloquea=%d sonando=%d", (int)(s_dialog_open && s_dialog_kind == DLG_BG_BLOCKS), (int)audio_is_playing());
+            stage = 5; at = now;
+        } else if (stage == 5 && now - at > 5000) {
+            s_fake_bg = false;
+            UIEvent ev = { .type = UI_ACTION_DIALOG_YES };
+            handle_dialog_event(&ev);
+            stage = 6; at = now;
+        } else if (stage == 6 && now - at > 4000) {
+            dlog("autotest bgui: tras detener sonando=%d (%s)", (int)audio_is_playing(), s_playback.title);
+            toggle_play_pause();
+            s_fake_bg = true;
+            toggle_play_pause();
+            dlog("autotest bgui: reanudar bloquea=%d sonando=%d", (int)(s_dialog_open && s_dialog_kind == DLG_BG_BLOCKS), (int)audio_is_playing());
+            g_settings.bg_warned = false;
+            settings_save();
             stage = 99;
         }
         return;
@@ -3520,7 +3646,7 @@ int main(int argc, char* argv[]) {
             UIEvent event;
             sync_account_tabs();
             if (s_dialog_open) {
-                if (ui_update_dialog(kDown, touch, &event)) handle_dialog_event(&event);
+                if (ui_update_dialog(kDown, touch, s_dialog.note_count > 0, &event)) handle_dialog_event(&event);
             } else if (s_sheet_open) {
                 if (ui_update_sheet(kDown, touch, &s_sheet, &event)) handle_sheet_event(&event);
             } else if (s_scan_open) {

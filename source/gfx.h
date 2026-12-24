@@ -79,6 +79,9 @@
 #define DIALOG_YES_X    36
 #define DIALOG_NO_X     172
 #define DIALOG_BTN_W    112
+#define DIALOG_TALL_BTN_Y 200   // con lista de avisos (DialogViewModel.notes)
+#define DIALOG_CHECK_Y    174
+#define DIALOG_NOTES 6
 
 // Resultados que caben en la lista paginada (páginas de LIST_ROWS)
 #define MAX_LIST_ITEMS  500
@@ -225,6 +228,10 @@ typedef struct {
     bool progress;
     float fraction;      // 0..1; < 0 = no se sabe cuánto falta (barra que va y viene)
     char detail[96];     // segunda línea ("Faltan unos 4 min")
+    // Aviso largo: párrafos (claves de i18n) en vez del cuerpo, y una casilla con (Y)
+    const char* notes[DIALOG_NOTES];
+    int note_count;
+    bool checked;        // "No volver a mostrar"
 } DialogViewModel;
 
 // Pantalla de configuración (abajo)

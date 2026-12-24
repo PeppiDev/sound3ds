@@ -3,12 +3,11 @@
 //
 // Luma3DS lo carga desde sdmc:/luma/sysmodules/000401300053D502.cxi cuando Sound3DS lo
 // lanza por pm:app. No decodifica nada: lee WAV (IMA ADPCM o PCM de 16 bits) de
-// sdmc:/3ds/sound3ds/bg/store/ (o las muestras de bg/) y se lo entrega a CSND, que mezcla por hardware encima del
+// sdmc:/3ds/sound3ds/bg/store/ y se lo entrega a CSND, que mezcla por hardware encima del
 // audio del juego (el juego usa el DSP). Controles: SELECT + A pausa, X siguiente,
 // Y anterior, B salir. Deja un registro en sdmc:/3ds/sound3ds/bg.log.
 
 #include <3ds.h>
-#include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,29 +90,10 @@ static void blog(const char* fmt, ...) {
 static char s_tracks[MAX_TRACKS][128];
 static int s_track_count = 0;
 static int s_track = 0;
-static const char* s_music_dir = BG_DIR;
 
-static int cmp_names(const void* a, const void* b) { return strcasecmp((const char*)a, (const char*)b); }
-
-static void scan_dir(const char* dir) {
-    s_track_count = 0;
-    s_music_dir = dir;
-    DIR* d = opendir(dir);
-    if (!d) return;
-    struct dirent* e;
-    while ((e = readdir(d)) && s_track_count < MAX_TRACKS) {
-        size_t n = strlen(e->d_name);
-        if (n < 5 || n >= sizeof(s_tracks[0]) || strcasecmp(e->d_name + n - 4, ".wav") != 0) continue;
-        snprintf(s_tracks[s_track_count++], sizeof(s_tracks[0]), "%s", e->d_name);
-    }
-    closedir(d);
-    qsort(s_tracks, (size_t)s_track_count, sizeof(s_tracks[0]), cmp_names);
-}
-
-// La lista elegida en Sound3DS (source/bgstore.c); si no hay, las melodías de muestra
+// La lista elegida en Sound3DS (source/bgstore.c); sin ella no suena nada
 static void scan_tracks(void) {
     s_track_count = 0;
-    s_music_dir = BG_STORE;
     bool complete = false;
     FILE* f = fopen(BG_QUEUE, "r");
     if (f) {
@@ -127,13 +107,12 @@ static void scan_tracks(void) {
             }
         fclose(f);
     }
-    if (!complete || s_track_count == 0) scan_dir(BG_DIR);
+    if (!complete) s_track_count = 0;   // se cortó al guardarla
 }
 
-// Abre una canción de la carpeta de donde salió la lista
 static bool open_track(const char* name) {
     char path[224];
-    snprintf(path, sizeof(path), "%s/%s", s_music_dir, name);
+    snprintf(path, sizeof(path), "%s/%s", BG_STORE, name);
     return wav_open(path);
 }
 
@@ -514,7 +493,7 @@ int main(void) {
 
     scan_tracks();
     blog("canciones: %d", s_track_count);
-    if (!state_resume() && !play_track(0)) blog("nada que tocar en %s", BG_DIR);
+    if (!state_resume() && !play_track(0)) blog("nada que tocar en %s", BG_QUEUE);
 
     u64 last = osGetTime(), last_report = last, last_state = last, last_active = last;
     bool user_quit = false;

@@ -315,13 +315,16 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
     return false;
 }
 
-bool ui_update_dialog(u32 kDown, touchPosition touch, UIEvent* out_event) {
+bool ui_update_dialog(u32 kDown, touchPosition touch, bool tall, UIEvent* out_event) {
     memset(out_event, 0, sizeof(UIEvent));
     if (kDown & KEY_A) { out_event->type = UI_ACTION_DIALOG_YES; return true; }
     if (kDown & KEY_B) { out_event->type = UI_ACTION_DIALOG_NO; return true; }
+    if (tall && (kDown & KEY_Y)) { out_event->type = UI_ACTION_DIALOG_CHECK; return true; }
     if (kDown & KEY_TOUCH) {
         int x = touch.px, y = touch.py;
-        if (y >= DIALOG_BTN_Y && y <= DIALOG_BTN_Y + DIALOG_BTN_H) {
+        const int btn_y = tall ? DIALOG_TALL_BTN_Y : DIALOG_BTN_Y;
+        if (tall && y >= DIALOG_CHECK_Y - 2 && y < btn_y - 4) { out_event->type = UI_ACTION_DIALOG_CHECK; return true; }
+        if (y >= btn_y && y <= btn_y + DIALOG_BTN_H) {
             if (x >= DIALOG_YES_X && x <= DIALOG_YES_X + DIALOG_BTN_W) { out_event->type = UI_ACTION_DIALOG_YES; return true; }
             if (x >= DIALOG_NO_X && x <= DIALOG_NO_X + DIALOG_BTN_W) { out_event->type = UI_ACTION_DIALOG_NO; return true; }
         }
