@@ -18,6 +18,7 @@
 #include "library.h"
 #include "settings.h"
 #include "bg.h"
+#include "bgconv.h"
 #include "i18n.h"
 #include "headset.h"
 #include "subsonic.h"
@@ -132,7 +133,8 @@ static bool tabs_available(void) {
 }
 
 // Diálogo Sí / No (descargas pendientes de una sesión anterior o desconectar la cuenta)
-typedef enum { DLG_PENDING_DOWNLOADS, DLG_DISCONNECT, DLG_DISCONNECT_SERVER, DLG_DISCONNECT_BANDCAMP, DLG_DELETE_PLAYLIST, DLG_DELETE_TRACK } DialogKind;
+typedef enum { DLG_PENDING_DOWNLOADS, DLG_DISCONNECT, DLG_DISCONNECT_SERVER, DLG_DISCONNECT_BANDCAMP, DLG_DELETE_PLAYLIST, DLG_DELETE_TRACK,
+               DLG_BG_BUSY, DLG_CONV, DLG_CONV_CANCEL, DLG_CONV_DONE, DLG_CONV_RESUME } DialogKind;
 static DialogKind s_dialog_kind = DLG_PENDING_DOWNLOADS;
 static bool s_dialog_open = false;
 static DialogViewModel s_dialog;
@@ -176,6 +178,7 @@ static bool s_sheet_open = false;
 static SheetKind s_sheet_kind = SHEET_ADD_TO;
 static int s_sheet_track = -1;      // canción (índice en s_local_all); -1 si no hay
 static int s_sheet_playlist = -1;   // playlist enfocada en el cover flow (SHEET_IN_PLAYLIST)
+static int s_sheet_bg_item = -1;       // fila "Preparar esta lista para segundo plano" (-1: no está)
 static int s_sheet_delete_item = -1;   // fila "Borrar la canción de la SD" en SHEET_ADD_TO (-1: no está)
 static char s_delete_path[256];        // canción que espera la confirmación para borrarse
 
@@ -210,6 +213,8 @@ static void set_status(const char* msg) {
     snprintf(s_playback.status_msg, sizeof(s_playback.status_msg), "%.95s", msg);
     s_playback.status_until = osGetTime() + 6000;
 }
+
+static void bg_toggle(bool start);
 
 static SearchViewModel* view_for(TrackSource src) {
     if (src == SRC_LOCAL) return &s_local_view;
@@ -1577,46 +1582,8 @@ static void handle_settings_event(const UIEvent* ev) {
                       : (s_sleep_opt + (ev->option < 0 ? SLEEP_OPTS - 1 : 1)) % SLEEP_OPTS;
                 sleep_set(k);
             } else if (row == SETTINGS_ROW_BG) {
-                unsigned long code = 0;
-                char msg[96];
-#ifdef BG_DIAG
-                bg_send_diag();   // lo que quedó de la sesión anterior
-#endif
                 // Si está activo, el botón lo detiene
-                BgResult r = BG_OK;
-                if (bg_running()) {
-                    set_status(bg_stop() ? "Segundo plano detenido" : "El segundo plano no respondió. Reinicia la consola");
-                    s_settings_vm.bg_running = bg_running();
-                    r = BG_STOPPED;
-                } else {
-                    r = bg_start(&code);
-                    s_settings_vm.bg_running = bg_running();
-                }
-                switch (r) {
-                    case BG_STOPPED: break;
-                    case BG_OK:
-                    case BG_ALREADY:
-                        // La música pasa al módulo: la de la app se pausa
-                        if (r == BG_OK && audio_is_playing()) toggle_play_pause();
-                        if (bg_last_menu != 0) {
-                            set_status(bg_last_menu > 0 ? "Segundo plano activo. Menú HOME preparado"
-                                                        : "Segundo plano activo. No se pudo preparar el menú HOME");
-                        } else {
-                            set_status(r == BG_OK ? "Segundo plano activo: sal con HOME y abre un juego"
-                                                  : "Ya está activo. SELECT + B lo cierra");
-                        }
-                        break;
-                    case BG_NO_MODULE: set_status("Esta versión no trae el modo segundo plano"); break;
-                    case BG_NO_LUMA: set_status("El segundo plano necesita Luma3DS"); break;
-                    case BG_WRITE_FAILED: set_status("No se pudo copiar el módulo a la SD"); break;
-                    default:
-                        snprintf(msg, sizeof(msg), L("No se pudo iniciar (%08lX). Revisa la opción de Luma"), code);
-                        set_status(msg);
-                        break;
-                }
-#ifdef BG_DIAG
-                set_status(bg_send_diag() ? "Diagnóstico enviado al PC" : "No se pudo enviar el diagnóstico");
-#endif
+                bg_toggle(!bg_running());
             } else if (row == SETTINGS_ROW_ACCOUNT) {
                 // Tres líneas: SoundCloud, servidor y Bandcamp (con A, la primera conectada)
                 int line = ev->option > 0 ? ev->option - 1
@@ -1666,6 +1633,135 @@ static void handle_settings_event(const UIEvent* ev) {
 }
 
 // ---------------------------------------------------------------------------
+// Modo segundo plano: activar o detener y preparar la música, sin trabar la app
+// ---------------------------------------------------------------------------
+
+static void open_dialog(DialogKind kind, const char* title, const char* body, const char* yes, const char* no) {
+    memset(&s_dialog, 0, sizeof(s_dialog));
+    s_dialog_kind = kind;
+    snprintf(s_dialog.title, sizeof(s_dialog.title), "%s", title);
+    snprintf(s_dialog.body, sizeof(s_dialog.body), "%s", body);
+    snprintf(s_dialog.yes, sizeof(s_dialog.yes), "%s", yes);
+    snprintf(s_dialog.no, sizeof(s_dialog.no), "%s", no);
+    s_dialog_open = true;
+}
+
+static void bg_toggle(bool start) {
+    BgConvStatus st;
+    bgconv_get_status(&st);
+    if (bgconv_busy() && st.state == BGCONV_INSTALLING) return;   // está cambiando la música
+    if (!bg_op_begin(start)) return;
+    // La música pasa al módulo: la de la app se pausa al terminar (ver bg_poll)
+    aptSetHomeAllowed(false);   // son unos segundos; que no quede a medias
+    open_dialog(DLG_BG_BUSY, start ? "Activando el segundo plano" : "Deteniendo el segundo plano", "", "", "");
+    s_dialog.progress = true;
+    s_dialog.fraction = -1.0f;
+}
+
+static void bg_result_status(BgResult r, unsigned long code) {
+    char msg[96];
+    switch (r) {
+        case BG_STOPPED: set_status("Segundo plano detenido"); break;
+        case BG_STOP_FAILED: set_status("El segundo plano no respondió. Reinicia la consola"); break;
+        case BG_OK:
+        case BG_ALREADY:
+            if (r == BG_OK && audio_is_playing()) toggle_play_pause();
+            if (bg_last_menu < 0) set_status("Segundo plano activo. No se pudo preparar el menú HOME");
+            else set_status("Segundo plano activo: sal con HOME y abre un juego");
+            break;
+        case BG_NO_MODULE: set_status("Esta versión no trae el modo segundo plano"); break;
+        case BG_NO_LUMA: set_status("El segundo plano necesita Luma3DS"); break;
+        case BG_WRITE_FAILED: set_status("No se pudo copiar el módulo a la SD"); break;
+        default:
+            snprintf(msg, sizeof(msg), L("No se pudo iniciar (%08lX). Revisa la opción de Luma"), code);
+            set_status(msg);
+            break;
+    }
+}
+
+static void conv_open_progress(void) {
+    open_dialog(DLG_CONV, "Preparando tu música", "", "Ocultar", "Cancelar");
+    s_dialog.progress = true;
+}
+
+// Prepara para el segundo plano las canciones que se ven en la lista de Local
+static void conv_begin_list(void) {
+    s_sheet_open = false;
+    if (bgconv_busy()) { conv_open_progress(); return; }
+    const SearchViewModel* v = &s_local_view;
+    int songs = 0;
+    for (int i = 0; i < v->total_results; i++) if (!IS_LOCAL_RADIO(s_local_map[i])) songs++;
+    if (songs > BGCONV_MAX) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), L("Son %d canciones: elige un álbum o playlist de hasta %d"), songs, BGCONV_MAX);
+        set_status(msg);
+        return;
+    }
+    bgconv_list_clear();
+    for (int i = 0; i < v->total_results; i++) {
+        if (IS_LOCAL_RADIO(s_local_map[i])) continue;
+        const LocalTrack* t = &s_local_all[s_local_map[i]];
+        bgconv_list_add(t->path, t->title);
+    }
+    if (bgconv_start()) conv_open_progress();
+    else set_status("No se pudo empezar la preparación");
+}
+
+static void conv_result(const BgConvStatus* st) {
+    char msg[128];
+    // Si estaba a la vista (o preguntando si cancelar), ese diálogo ya no aplica
+    if (s_dialog_open && (s_dialog_kind == DLG_CONV || s_dialog_kind == DLG_CONV_CANCEL)) s_dialog_open = false;
+    switch (st->state) {
+        case BGCONV_DONE:
+            if (st->failed) snprintf(msg, sizeof(msg), L("%d canciones listas; %d no se pudieron leer."), st->total - st->failed, st->failed);
+            else snprintf(msg, sizeof(msg), L("%d canciones listas para el segundo plano."), st->total);
+            if (!s_dialog_open) open_dialog(DLG_CONV_DONE, "Música preparada", msg, "Activar", "Después");
+            else set_status(msg);
+            break;
+        case BGCONV_CANCELLED:   set_status("Preparación cancelada"); break;
+        case BGCONV_NO_SPACE:    set_status("No hay espacio suficiente en la SD"); break;
+        case BGCONV_NONE_OK:     set_status("No se pudo leer ninguna canción"); break;
+        case BGCONV_MODULE_BUSY: set_status("Lista guardada: reinicia la consola y abre Sound3DS"); break;
+        default:                 set_status("Error al escribir en la SD. Puedes seguir desde el menú Y"); break;
+    }
+}
+
+// Llamar en cada cuadro
+static void bg_poll(void) {
+    // Los demás diálogos llenan s_dialog campo por campo: aquí se decide si lleva barra
+    s_dialog.progress = s_dialog_kind == DLG_BG_BUSY || s_dialog_kind == DLG_CONV;
+    BgResult r;
+    unsigned long code;
+    if (bg_op_take(false, &r, &code)) {
+        aptSetHomeAllowed(true);
+        if (s_dialog_open && s_dialog_kind == DLG_BG_BUSY) s_dialog_open = false;
+        s_settings_vm.bg_running = bg_running();
+        bg_result_status(r, code);
+    } else if (bg_op_busy() && s_dialog_open && s_dialog_kind == DLG_BG_BUSY) {
+        const char* text;
+        int step, steps;
+        bg_op_progress(&text, &step, &steps);
+        if (steps > 0) snprintf(s_dialog.body, sizeof(s_dialog.body), "%s (%d/%d)", L(text), step, steps);
+        else snprintf(s_dialog.body, sizeof(s_dialog.body), "%s", L(text));
+        s_dialog.fraction = steps > 0 ? (float)step / (float)steps : -1.0f;
+        snprintf(s_dialog.detail, sizeof(s_dialog.detail), "No apagues la consola");
+    }
+
+    BgConvStatus st;
+    if (bgconv_take_result(&st)) {
+        conv_result(&st);
+    } else if (bgconv_busy() && s_dialog_open && s_dialog_kind == DLG_CONV) {
+        bgconv_get_status(&st);
+        s_dialog.fraction = st.fraction;
+        if (st.state == BGCONV_INSTALLING) snprintf(s_dialog.body, sizeof(s_dialog.body), "%s", L("Guardando la lista"));
+        else snprintf(s_dialog.body, sizeof(s_dialog.body), "%d/%d  %s", st.index + 1, st.total, st.title);
+        if (st.eta_s < 0) snprintf(s_dialog.detail, sizeof(s_dialog.detail), "%s", L("Calculando cuánto falta"));
+        else if (st.eta_s < 60) snprintf(s_dialog.detail, sizeof(s_dialog.detail), "%s", L("Falta menos de un minuto"));
+        else snprintf(s_dialog.detail, sizeof(s_dialog.detail), L("Faltan unos %d min"), (st.eta_s + 30) / 60);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Playlists propias (Local)
 // ---------------------------------------------------------------------------
 
@@ -1681,6 +1777,16 @@ static void playlists_refresh(int focus_playlist) {
         }
 }
 
+// Convierte lo que se ve en la lista (álbum, playlist, favoritos...) para el segundo plano
+static void sheet_add_bg_item(void) {
+    s_sheet_bg_item = -1;
+    if (!bg_available()) return;
+    s_sheet_bg_item = s_sheet.count;
+    snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%s",
+             bgconv_busy() ? L("Ver el avance del segundo plano") : L("Preparar esta lista para segundo plano"));
+    s_sheet.checked[s_sheet.count++] = false;
+}
+
 static void sheet_add_items(void) {
     s_sheet_kind = SHEET_ADD_TO;
     const char* title = s_sheet_track >= 0 ? s_local_all[s_sheet_track].title : "";
@@ -1688,10 +1794,11 @@ static void sheet_add_items(void) {
     s_sheet.count = 0;
     snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%s", L("+ Nueva playlist..."));
     s_sheet.checked[s_sheet.count++] = false;
-    for (int p = 0; p < playlists_count() && s_sheet.count < SHEET_MAX - 1; p++) {
+    for (int p = 0; p < playlists_count() && s_sheet.count < SHEET_MAX - 2; p++) {
         snprintf(s_sheet.items[s_sheet.count], sizeof(s_sheet.items[0]), "%s", playlists_name(p));
         s_sheet.checked[s_sheet.count++] = s_sheet_track >= 0 && playlists_contains(p, s_local_all[s_sheet_track].path);
     }
+    sheet_add_bg_item();
     // Al final, lejos de "+ Nueva playlist": borrar el archivo de la SD (pide confirmación)
     s_sheet_delete_item = -1;
     if (s_sheet_track >= 0 && s_sheet_playlist < 0) {
@@ -1719,6 +1826,7 @@ static void open_playlist_sheet(void) {
                                        "Renombrar la playlist", "Borrar la playlist", "Borrar la canción de la SD" };
         for (int k = s_sheet_track >= 0 ? 0 : 2; k < (s_sheet_track >= 0 ? 5 : 4); k++)
             snprintf(s_sheet.items[s_sheet.count++], sizeof(s_sheet.items[0]), "%s", L(opts[k]));
+        sheet_add_bg_item();
     } else {
         if (s_sheet_track < 0) {
             set_status("Elige una canción para agregarla a una playlist");
@@ -1803,6 +1911,10 @@ static void handle_sheet_event(const UIEvent* ev) {
     int pick = ev->track_index;
     if (pick < 0 || pick >= sh->count) return;
     char msg[128];
+    if (pick == s_sheet_bg_item) {
+        conv_begin_list();
+        return;
+    }
     if (s_sheet_kind == SHEET_ADD_TO) {
         if (pick == 0) {
             sheet_new_playlist();
@@ -2146,6 +2258,36 @@ static void poll_playlist(void) {
 }
 
 static void handle_dialog_event(const UIEvent* ev) {
+    bool yes = ev->type == UI_ACTION_DIALOG_YES, no = ev->type == UI_ACTION_DIALOG_NO;
+    switch (s_dialog_kind) {
+        case DLG_BG_BUSY: return;   // se cierra solo al terminar
+        case DLG_CONV:
+            if (yes) {
+                s_dialog_open = false;
+                set_status("Sigue preparando: ve el avance con Y en Local");
+            } else if (no) {
+                open_dialog(DLG_CONV_CANCEL, "¿Cancelar la preparación?", "Se borra lo convertido hasta ahora.", "Sí, cancelar", "Seguir");
+            }
+            return;
+        case DLG_CONV_CANCEL:
+            if (yes) {
+                bgconv_cancel();
+                s_dialog_open = false;
+            } else if (no) {
+                conv_open_progress();
+            }
+            return;
+        case DLG_CONV_DONE:
+            if (yes || no) s_dialog_open = false;
+            if (yes) bg_toggle(true);
+            return;
+        case DLG_CONV_RESUME:
+            if (yes || no) s_dialog_open = false;
+            if (yes && bgconv_resume()) conv_open_progress();
+            else if (no) bgconv_discard();
+            return;
+        default: break;
+    }
     if (s_dialog_kind == DLG_DELETE_TRACK) {
         if (ev->type == UI_ACTION_DIALOG_YES || ev->type == UI_ACTION_DIALOG_NO) s_dialog_open = false;
         if (ev->type == UI_ACTION_DIALOG_YES) delete_track_confirmed();
@@ -2544,7 +2686,35 @@ static void autotest_step(void) {
             s_settings_vm.cursor = SETTINGS_ROW_BG;
             UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_BG };
             handle_settings_event(&ev);
-            dlog("autotest bg: disponible=%d corriendo=%d", (int)bg_available(), (int)bg_running());
+            dlog("autotest bg: disponible=%d corriendo=%d ocupado=%d", (int)bg_available(), (int)bg_running(), (int)bg_op_busy());
+            stage = 99;
+        }
+        return;
+    }
+    // "bgconv": prepara el primer álbum para el segundo plano; "bgconvdiag": solo mira el
+    // diálogo de reanudar y acepta (tras cortar una preparación a la mitad)
+    if (strcmp(query, "bgconv") == 0 || strcmp(query, "bgconvdiag") == 0) {
+        static u64 worst = 0, prev = 0;
+        if (prev && stage == 2 && now - prev > worst) worst = now - prev;
+        prev = now;
+        if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 0) {
+            if (query[6]) {
+                UIEvent ev = { .type = UI_ACTION_DIALOG_YES };
+                if (now - t0 < 9000) return;
+                dlog("autotest bgconv: reanudar=%d", (int)(s_dialog_open && s_dialog_kind == DLG_CONV_RESUME));
+                handle_dialog_event(&ev);
+            } else {
+                if (s_dialog_open) { UIEvent ev = { .type = UI_ACTION_DIALOG_NO }; handle_dialog_event(&ev); }
+                enter_mode(MODE_LOCAL);
+                open_playlist_sheet();
+                UIEvent ev = { .type = UI_ACTION_SHEET_PICK, .track_index = s_sheet_bg_item };
+                dlog("autotest bgconv: fila=%d de %d, lista=%d", s_sheet_bg_item, s_sheet.count, s_local_view.total_results);
+                handle_sheet_event(&ev);
+            }
+            stage = 2;
+        } else if (stage == 2 && !bgconv_busy()) {
+            dlog("autotest bgconv: listo=%d cuadro mas lento=%llu ms", (int)(s_dialog_open && s_dialog_kind == DLG_CONV_DONE),
+                 (unsigned long long)worst);
             stage = 99;
         }
         return;
@@ -2896,7 +3066,7 @@ static void apt_hook(APT_HookType hook, void* param) {
 // Si la consola puede suspenderse: no mientras suena música ni mientras esté cerrada
 // con la app en reposo (para poder reanudar con (A) sin abrirla)
 static void update_sleep_policy(void) {
-    bool allowed = !s_playback.is_playing && !s_lid_closed;
+    bool allowed = !s_playback.is_playing && !s_lid_closed && !bgconv_busy() && !bg_op_busy();
     if (aptIsSleepAllowed() != allowed) aptSetSleepAllowed(allowed);
 }
 
@@ -3001,6 +3171,18 @@ int main(int argc, char* argv[]) {
             s_dialog_kind = DLG_PENDING_DOWNLOADS;
             s_dialog.account_icon = false;
             s_dialog_open = true;
+        }
+    }
+
+    // Música para el segundo plano: terminar un reemplazo cortado, u ofrecer seguir una
+    // preparación que quedó a medias (se apagó la consola o se cerró la app)
+    bgconv_recover();
+    {
+        int done = 0, total = 0;
+        if (!s_dialog_open && bgconv_unfinished(&done, &total)) {
+            char body[128];
+            snprintf(body, sizeof(body), L("Van %d de %d canciones para el segundo plano. ¿Quieres seguir?"), done, total);
+            open_dialog(DLG_CONV_RESUME, "Preparación a medias", body, "Seguir", "Descartar");
         }
     }
 
@@ -3120,7 +3302,7 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else {
-            if (kDown & KEY_START) break;
+            if ((kDown & KEY_START) && !bg_op_busy()) break;
             if (kDown || (kHeld & KEY_TOUCH)) last_input = osGetTime();
 
             UIEvent event;
@@ -3164,6 +3346,7 @@ int main(int argc, char* argv[]) {
             if (account_take_message(acc_msg, sizeof(acc_msg))) set_status(acc_msg);
         }
         sleep_tick();
+        bg_poll();
         {
             static u64 last_scan_ms = 0;
             u64 t = osGetTime();
@@ -3406,6 +3589,12 @@ int main(int argc, char* argv[]) {
         gfx_frame_end();
     }
 
+    {
+        BgResult r;
+        unsigned long code;
+        bg_op_take(true, &r, &code);
+        bgconv_shutdown();   // lo convertido queda guardado para seguir después
+    }
     dlog("salida: fuentes");
     stop_sources();
     aptSetSleepAllowed(true);

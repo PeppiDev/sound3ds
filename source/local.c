@@ -752,14 +752,6 @@ static long audio_start(FILE* f) {
     return 0;
 }
 
-typedef struct {
-    long begin, end;   // bytes de audio [begin, end) sin etiquetas ID3
-    u32 skip;          // muestras a descartar al inicio
-    u64 total;         // muestras de la pista (0 = desconocido)
-    int rate;          // frecuencia (0 = no se pudo leer)
-} StreamLayout;
-static void stream_layout(FILE* f, bool aac, StreamLayout* out);
-
 uint32_t local_estimate_duration_ms(const char* path) {
     FILE* f = fopen(path, "rb");
     if (!f) return 0;
@@ -779,8 +771,8 @@ uint32_t local_estimate_duration_ms(const char* path) {
         return size > 0 ? (uint32_t)((uint64_t)size * 8 / 128) : 0;
     }
     // Con la etiqueta LAME se sabe la cantidad exacta de muestras
-    StreamLayout lay;
-    stream_layout(f, false, &lay);
+    LocalLayout lay;
+    local_stream_layout(f, false, &lay);
     if (lay.total > 0 && lay.rate > 0) {
         fclose(f);
         return (uint32_t)(lay.total * 1000 / (u64)lay.rate);
@@ -832,7 +824,7 @@ uint32_t local_estimate_duration_ms(const char* path) {
 // Xing/Info (es silencio) y, si trae la etiqueta LAME, se descartan el retardo del
 // codificador al inicio y el relleno al final, como hacen los reproductores gapless.
 
-static void stream_layout(FILE* f, bool aac, StreamLayout* out) {
+void local_stream_layout(FILE* f, bool aac, LocalLayout* out) {
     memset(out, 0, sizeof(*out));
     fseek(f, 0, SEEK_END);
     out->end = ftell(f);
@@ -1055,8 +1047,8 @@ static void local_worker(void* arg) {
             if (first) snprintf(s_local.error, sizeof(s_local.error), "No se pudo abrir el archivo");
             break;
         }
-        StreamLayout lay;
-        stream_layout(f, aac, &lay);
+        LocalLayout lay;
+        local_stream_layout(f, aac, &lay);
         if (!first && (lay.rate == 0 || lay.rate != rate)) {
             dlog("gapless: %d Hz -> %d Hz, no se encadena", rate, lay.rate);
             fclose(f);

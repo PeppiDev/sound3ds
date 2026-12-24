@@ -1508,6 +1508,24 @@ void gfx_render_dialog_bottom(const DialogViewModel* d, bool touch_down, int tou
         icon_download(38, 58, 16, theme->accent);
     }
     draw_text_fit(52, 50, 0.52f, theme->text_primary, d->title, SCREEN_BOT_W - 84);
+    if (d->progress) {
+        draw_text_fit(32, 82, 0.44f, theme->text_secondary, d->body, SCREEN_BOT_W - 64);
+        if (d->detail[0]) draw_text_fit(32, 100, 0.40f, theme->text_muted, d->detail, SCREEN_BOT_W - 116);
+        const float bx = 32, bw = SCREEN_BOT_W - 64, by = 122, bh = 8;
+        fill_round_rect(bx, by, bw, bh, 4, 0.55f, theme->control_btn_bg);
+        if (d->fraction >= 0.0f) {
+            float w = bw * (d->fraction > 1.0f ? 1.0f : d->fraction);
+            if (w >= 8) fill_round_rect(bx, by, w, bh, 4, 0.6f, theme->accent);
+            char pct[16];
+            snprintf(pct, sizeof(pct), "%d%%", (int)(d->fraction * 100.0f));
+            draw_text(bx + bw - 34, 100, 0.44f, theme->text_primary, pct);
+        }
+        // Un brillo que recorre la barra: se nota que sigue vivo aunque el número no cambie
+        float t = (float)(osGetTime() % 1600) / 1600.0f;
+        float glow = d->fraction < 0.0f ? 60.0f : 14.0f;
+        fill_round_rect(bx + (bw - glow) * (0.5f - 0.5f * cosf(t * 6.2831853f)), by, glow, bh, 4, 0.65f,
+                        d->fraction < 0.0f ? theme->accent : C2D_Color32(255, 255, 255, 90));
+    }
     // Cuerpo en hasta dos líneas: se corta en el último espacio que quepa
     char line1[128], line2[128] = "";
     fit_text(d->body, 0.44f, SCREEN_BOT_W - 64, line1, sizeof(line1));
@@ -1520,10 +1538,11 @@ void gfx_render_dialog_bottom(const DialogViewModel* d, bool touch_down, int tou
         while (*rest == ' ') rest++;
         fit_text(rest, 0.44f, SCREEN_BOT_W - 64, line2, sizeof(line2));
     }
-    draw_text(32, 88, 0.44f, theme->text_secondary, line1);
-    if (line2[0]) draw_text(32, 108, 0.44f, theme->text_secondary, line2);
+    if (!d->progress) draw_text(32, 88, 0.44f, theme->text_secondary, line1);
+    if (!d->progress && line2[0]) draw_text(32, 108, 0.44f, theme->text_secondary, line2);
 
     for (int k = 0; k < 2; k++) {
+        if (!(k == 0 ? d->yes : d->no)[0]) continue;
         float bx = k == 0 ? DIALOG_YES_X : DIALOG_NO_X;
         bool pressed = touch_down && touch_x >= bx && touch_x <= bx + DIALOG_BTN_W && touch_y >= DIALOG_BTN_Y &&
                        touch_y <= DIALOG_BTN_Y + DIALOG_BTN_H;

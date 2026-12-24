@@ -219,6 +219,11 @@ typedef struct {
     char yes[24];
     char no[24];
     bool account_icon;   // icono de cuenta en lugar del de descarga
+    // Trabajo en curso: barra de avance en vez del cuerpo en dos líneas. Los botones con
+    // texto vacío no se dibujan.
+    bool progress;
+    float fraction;      // 0..1; < 0 = no se sabe cuánto falta (barra que va y viene)
+    char detail[96];     // segunda línea ("Faltan unos 4 min")
 } DialogViewModel;
 
 // Pantalla de configuración (abajo)

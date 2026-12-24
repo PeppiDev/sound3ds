@@ -68,6 +68,15 @@ bool local_read_sc_id(const char* path, char* out, size_t out_sz);
 // Duración aproximada del MP3 (cabecera Xing/Info si existe; si no, por bitrate).
 uint32_t local_estimate_duration_ms(const char* path);
 
+// Dónde está el audio de un MP3/AAC y cuánto recortar para que no sobre silencio
+typedef struct {
+    long begin, end;    // bytes de audio [begin, end) sin etiquetas ID3
+    uint32_t skip;      // muestras a descartar al inicio
+    uint64_t total;     // muestras de la pista (0 = desconocido)
+    int rate;           // frecuencia (0 = no se pudo leer)
+} LocalLayout;
+void local_stream_layout(FILE* f, bool aac, LocalLayout* out);
+
 // Empieza a leer el archivo desde la fracción `ratio` (0 = inicio) hacia el audio
 bool local_start_stream(const char* path, float ratio);
 // El último FLAC no se reprodujo por ser demasiado pesado para la consola (más de 96 kHz)

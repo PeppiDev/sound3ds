@@ -65,14 +65,24 @@ static bool write_if_changed(const char* path, const u8* data, size_t len) {
         fclose(f);
         if (same) return true;
     }
-    f = fopen(path, "wb");
+    // Se escribe aparte y se renombra: si se corta la energía, Luma nunca encuentra un
+    // archivo a medias (un exheader.bin incompleto impediría abrir el menú HOME)
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    f = fopen(tmp, "wb");
     if (!f) return false;
     bool ok = fwrite(data, 1, len, f) == len;
-    return fclose(f) == 0 && ok;
+    if (fclose(f) != 0) ok = false;
+    if (ok) {
+        remove(path);
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok) remove(tmp);
+    return ok;
 }
 
-static bool dir_has_wav(void) {
-    DIR* d = opendir(BG_DIR);
+static bool dir_has_wav(const char* dir) {
+    DIR* d = opendir(dir);
     if (!d) return false;
     struct dirent* e;
     bool any = false;
@@ -130,6 +140,11 @@ static Result loader_get_info(Handle h, ExHeader_Info* out, u64 prog) {
     return R_FAILED(rc) ? rc : (Result)cmd[1];
 }
 
+// Avance de lo que se está haciendo, para mostrarlo desde el hilo principal
+static const char* volatile s_phase = "";
+static volatile int s_step = 0, s_steps = 0;
+static void phase(const char* text) { s_steps = 0; s_step = 0; s_phase = text; }
+
 static u64 s_ours[BG_MAX_GAMES];
 static int s_ours_n = 0;
 
@@ -152,10 +167,35 @@ static void games_save(void) {
     fclose(f);
 }
 
+
 static bool games_is_ours(u64 tid) {
     for (int i = 0; i < s_ours_n; i++)
         if (s_ours[i] == tid) return true;
     return false;
+}
+
+// Anota el título antes de escribir su parche: si se corta la energía entre las dos cosas,
+// el parche queda en la lista y el módulo lo puede quitar
+static bool games_note(u64 tid) {
+    if (games_is_ours(tid)) return true;
+    if (s_ours_n >= BG_MAX_GAMES) return false;
+    s_ours[s_ours_n++] = tid;
+    FILE* f = fopen(BG_GAMES_LIST, "a");
+    if (!f) return false;
+    bool ok = fprintf(f, "%016llX\n", (unsigned long long)tid) > 0;
+    return fclose(f) == 0 && ok;
+}
+
+static void exheader_path(char* out, size_t n, u64 tid, bool file);
+
+// Quita todos los parches anotados (el módulo también lo hace al detenerse)
+static void drop_patches(void) {
+    char path[80];
+    games_load();
+    for (int i = 0; i < s_ours_n; i++) {
+        exheader_path(path, sizeof(path), s_ours[i], true);
+        remove(path);
+    }
 }
 
 static void exheader_path(char* out, size_t n, u64 tid, bool file) {
@@ -241,11 +281,10 @@ static int prepare_title(Handle loader, u64 tid, FS_MediaType media, bool has_up
     mkdir("sdmc:/luma/titles", 0777);
     exheader_path(dir, sizeof(dir), tid, false);
     mkdir(dir, 0777);
-    if (!write_if_changed(path, (const u8*)&base, sizeof(base))) {
+    if (!games_note(tid) || !write_if_changed(path, (const u8*)&base, sizeof(base))) {
         dlog("bg: no se pudo escribir %s", path);
         return -1;
     }
-    if (!ours && s_ours_n < BG_MAX_GAMES) s_ours[s_ours_n++] = tid;
     dlog("bg: %016llX dependencia agregada (lugar %d)", (unsigned long long)tid, slot);
     return 1;
 #else
@@ -301,11 +340,10 @@ static int prepare_home_menu(Handle loader) {
     mkdir("sdmc:/luma/titles", 0777);
     exheader_path(dir, sizeof(dir), tid, false);
     mkdir(dir, 0777);
-    if (!write_if_changed(path, (const u8*)&exh, sizeof(exh))) {
+    if (!games_note(tid) || !write_if_changed(path, (const u8*)&exh, sizeof(exh))) {
         dlog("bg: no se pudo escribir %s", path);
         return -1;
     }
-    if (!ours && s_ours_n < BG_MAX_GAMES) s_ours[s_ours_n++] = tid;
     dlog("bg: menu HOME %016llX dependencia agregada (lugar %d de %d usadas)", (unsigned long long)tid, slot, used);
     return 1;
 }
@@ -339,7 +377,9 @@ static int prepare_games(void) {
         if (R_FAILED(AM_GetTitleCount(medias[m], &count)) || count == 0) continue;
         if (count > 512) count = 512;
         if (R_FAILED(AM_GetTitleList(&got, medias[m], count, tids))) continue;
+        s_steps = (int)got;
         for (u32 i = 0; i < got; i++) {
+            s_step = (int)i + 1;
             if ((tids[i] >> 32) != 0x00040000) continue;   // solo juegos y apps
             u64 upd = tids[i] | 0x0000000E00000000ULL;
             AM_TitleEntry e;
@@ -349,6 +389,7 @@ static int prepare_games(void) {
         }
     }
     amExit();
+    phase("Preparando el menú HOME");
     bg_last_menu = prepare_home_menu(loader);
     svcCloseHandle(loader);
 #if !BG_PATCH_GAMES
@@ -378,17 +419,23 @@ BgResult bg_start(unsigned long* code) {
     mkdir(BG_DIR, 0777);
     mkdir("sdmc:/luma", 0777);
     mkdir("sdmc:/luma/sysmodules", 0777);
+    phase("Copiando el módulo");
+    // Sin parches mientras se cambia el módulo: el menú HOME y los juegos no deben pedirlo
+    // si se corta la energía justo ahora
+    if (!bg_running()) drop_patches();
     // Primero el módulo: un juego preparado no abre si su dependencia no está en la SD
     if (!write_if_changed(BG_CXI_PATH, s3dsbg_cxi_bin, (size_t)(s3dsbg_cxi_bin_end - s3dsbg_cxi_bin))) {
         dlog("bg: no se pudo escribir %s", BG_CXI_PATH);
         return BG_WRITE_FAILED;
     }
     // También si ya corre: puede haber un cartucho o un juego nuevo que preparar
+    phase("Revisando tus juegos");
     bg_last_prepared = prepare_games();
     if (bg_running()) return BG_ALREADY;
 
+    phase("Iniciando la música");
     // Prueba de concepto: sin canciones preparadas, deja las de muestra
-    if (!dir_has_wav()) {
+    if (!dir_has_wav(BG_DIR "/music") && !dir_has_wav(BG_DIR)) {
         if (bgtest_wav_bin && &bgtest_wav_bin_end[0] > &bgtest_wav_bin[0])
             write_if_changed(BG_DIR "/01 Melodia.wav", bgtest_wav_bin, (size_t)(bgtest_wav_bin_end - bgtest_wav_bin));
         if (bgtest2_wav_bin && &bgtest2_wav_bin_end[0] > &bgtest2_wav_bin[0])
@@ -487,10 +534,64 @@ bool bg_send_diag(void) {
 
 bool bg_stop(void) {
     if (!bg_running()) return true;
+    phase("Deteniendo la música");
     // El módulo revisa este archivo cada 2 s y se cierra si falta
     remove(BG_DIR "/active");
     remove(BG_DIR "/state.txt");
     for (int i = 0; i < 60 && bg_running(); i++) svcSleepThread(100 * 1000000LL);
     dlog("bg: detener -> corriendo=%d", (int)bg_running());
     return !bg_running();
+}
+
+// --- En un hilo aparte, para que la app siga dibujando ------------------------
+
+static Thread s_op_thread = NULL;
+static volatile bool s_op_done = false;
+static bool s_op_start = false;
+static BgResult s_op_result;
+static unsigned long s_op_code = 0;
+
+static void op_worker(void* arg) {
+    (void)arg;
+#ifdef BG_DIAG
+    phase("Enviando el diagnóstico");
+    bg_send_diag();   // lo que quedó de la sesión anterior
+#endif
+    if (s_op_start) s_op_result = bg_start(&s_op_code);
+    else s_op_result = bg_stop() ? BG_STOPPED : BG_STOP_FAILED;
+#ifdef BG_DIAG
+    phase("Enviando el diagnóstico");
+    bg_send_diag();
+#endif
+    s_op_done = true;
+}
+
+bool bg_op_begin(bool start) {
+    if (s_op_thread) return false;
+    s_op_start = start;
+    s_op_done = false;
+    s_op_code = 0;
+    phase(start ? "Copiando el módulo" : "Deteniendo la música");
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    s_op_thread = threadCreate(op_worker, NULL, 64 * 1024, prio + 1 > 0x3F ? 0x3F : prio + 1, -2, false);
+    return s_op_thread != NULL;
+}
+
+bool bg_op_busy(void) { return s_op_thread != NULL; }
+
+void bg_op_progress(const char** text, int* step, int* steps) {
+    *text = s_phase;
+    *step = s_step;
+    *steps = s_steps;
+}
+
+bool bg_op_take(bool wait, BgResult* r, unsigned long* code) {
+    if (!s_op_thread || (!s_op_done && !wait)) return false;
+    threadJoin(s_op_thread, U64_MAX);
+    threadFree(s_op_thread);
+    s_op_thread = NULL;
+    *r = s_op_result;
+    *code = s_op_code;
+    return true;
 }

@@ -2,8 +2,8 @@
 // el menú HOME. Prueba de concepto.
 //
 // Luma3DS lo carga desde sdmc:/luma/sysmodules/000401300053D502.cxi cuando Sound3DS lo
-// lanza por pm:app. No decodifica nada: lee WAV (PCM de 16 bits, mono o estéreo) de
-// sdmc:/3ds/sound3ds/bg/ y se lo entrega a CSND, que mezcla por hardware encima del
+// lanza por pm:app. No decodifica nada: lee WAV (IMA ADPCM o PCM de 16 bits) de
+// sdmc:/3ds/sound3ds/bg/music/ (o las muestras de bg/) y se lo entrega a CSND, que mezcla por hardware encima del
 // audio del juego (el juego usa el DSP). Controles: SELECT + A pausa, X siguiente,
 // Y anterior, B salir. Deja un registro en sdmc:/3ds/sound3ds/bg.log.
 
@@ -13,8 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "wavread.h"
 
 #define BG_DIR      "sdmc:/3ds/sound3ds/bg"
+#define BG_MUSIC    BG_DIR "/music"       // lista preparada por Sound3DS (source/bgconv.c)
 #define BG_LOG      "sdmc:/3ds/sound3ds/bg.log"
 #define BG_SERVICE  "s3ds:bg"
 #define BG_ACTIVE   BG_DIR "/active"      // lo crea Sound3DS al activar; sin él, no se toca nada
@@ -31,7 +33,7 @@
 #define RING_FRAMES   65536            // ~2 s a 32 kHz por canal
 #define GUARD_FRAMES  1024             // margen detrás del cursor de reproducción
 #define CHUNK_FRAMES  4096
-#define MAX_TRACKS    64
+#define MAX_TRACKS    200
 #define TICK_MS       20
 #define TICK_FAST_MS  5
 #define INFO_SETTLE_MS 15
@@ -87,12 +89,14 @@ static void blog(const char* fmt, ...) {
 static char s_tracks[MAX_TRACKS][128];
 static int s_track_count = 0;
 static int s_track = 0;
+static const char* s_music_dir = BG_DIR;
 
 static int cmp_names(const void* a, const void* b) { return strcasecmp((const char*)a, (const char*)b); }
 
-static void scan_tracks(void) {
+static void scan_dir(const char* dir) {
     s_track_count = 0;
-    DIR* d = opendir(BG_DIR);
+    s_music_dir = dir;
+    DIR* d = opendir(dir);
     if (!d) return;
     struct dirent* e;
     while ((e = readdir(d)) && s_track_count < MAX_TRACKS) {
@@ -104,57 +108,17 @@ static void scan_tracks(void) {
     qsort(s_tracks, (size_t)s_track_count, sizeof(s_tracks[0]), cmp_names);
 }
 
-// --- WAV ------------------------------------------------------------------------
-
-static FILE* s_file = NULL;
-static u32 s_rate = 32728, s_channels = 2, s_data_start = 0, s_data_frames = 0;
-static u32 s_file_frame = 0;   // siguiente cuadro por leer
-
-static u32 rd32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
-
-static bool wav_open(const char* name) {
-    char path[192];
-    snprintf(path, sizeof(path), "%s/%s", BG_DIR, name);
-    if (s_file) fclose(s_file);
-    s_file = fopen(path, "rb");
-    if (!s_file) return false;
-    u8 h[12];
-    if (fread(h, 1, 12, s_file) != 12 || memcmp(h, "RIFF", 4) != 0 || memcmp(h + 8, "WAVE", 4) != 0) goto bad;
-    bool have_fmt = false;
-    for (;;) {
-        u8 ch[8];
-        if (fread(ch, 1, 8, s_file) != 8) goto bad;
-        u32 size = rd32(ch + 4);
-        if (memcmp(ch, "fmt ", 4) == 0) {
-            u8 f[16];
-            if (size < 16 || fread(f, 1, 16, s_file) != 16) goto bad;
-            u32 format = f[0] | (f[1] << 8), bits = f[14] | (f[15] << 8);
-            s_channels = f[2] | (f[3] << 8);
-            s_rate = rd32(f + 4);
-            if (format != 1 || bits != 16 || s_channels < 1 || s_channels > 2 || s_rate < 8000 || s_rate > 48000) goto bad;
-            have_fmt = true;
-            fseek(s_file, (long)(size - 16 + (size & 1)), SEEK_CUR);
-        } else if (memcmp(ch, "data", 4) == 0) {
-            if (!have_fmt) goto bad;
-            s_data_start = (u32)ftell(s_file);
-            s_data_frames = size / (2 * s_channels);
-            s_file_frame = 0;
-            return true;
-        } else {
-            fseek(s_file, (long)(size + (size & 1)), SEEK_CUR);
-        }
-    }
-bad:
-    fclose(s_file);
-    s_file = NULL;
-    return false;
+// La lista preparada; si no hay, las melodías de muestra
+static void scan_tracks(void) {
+    scan_dir(BG_MUSIC);
+    if (s_track_count == 0) scan_dir(BG_DIR);
 }
 
-static void wav_seek(u32 frame) {
-    if (!s_file) return;
-    if (frame > s_data_frames) frame = s_data_frames;
-    fseek(s_file, (long)(s_data_start + frame * 2 * s_channels), SEEK_SET);
-    s_file_frame = frame;
+// Abre una canción de la carpeta de donde salió la lista
+static bool open_track(const char* name) {
+    char path[224];
+    snprintf(path, sizeof(path), "%s/%s", s_music_dir, name);
+    return wav_open(path);
 }
 
 // --- CSND: anillo PCM por canal, en bucle -------------------------------------
@@ -203,16 +167,13 @@ static void fill_until(u64 target) {
         if (n > CHUNK_FRAMES) n = CHUNK_FRAMES;
         if (n > RING_FRAMES - idx) n = RING_FRAMES - idx;
         size_t got = 0;
-        if (s_file && !s_eof) {
-            size_t want = n;
-            if (want > s_data_frames - s_file_frame) want = s_data_frames - s_file_frame;
-            got = want ? fread(s_chunk, 2 * s_channels, want, s_file) : 0;
-            s_file_frame += got;
+        if (!s_eof) {
+            got = wav_read(s_chunk, n);
             if (got < n) s_eof = true;
         }
         for (size_t i = 0; i < got; i++) {
-            s_ring[0][idx + i] = s_chunk[i * s_channels];
-            s_ring[1][idx + i] = s_chunk[i * s_channels + (s_channels - 1)];
+            s_ring[0][idx + i] = s_chunk[i * g_wav.channels];
+            s_ring[1][idx + i] = s_chunk[i * g_wav.channels + (g_wav.channels - 1)];
         }
         if (got < n) {
             // Fin del archivo: silencio detrás, y no contar esos cuadros como audio
@@ -246,12 +207,12 @@ static void launch_channels(u32 at) {
 }
 
 static void start_channels(void) {
-    s_timer = CSND_TIMER(s_rate);
+    s_timer = CSND_TIMER(g_wav.rate);
     if (s_timer < 0x42) s_timer = 0x42;
     if (s_timer > 0xFFFF) s_timer = 0xFFFF;
     s_written = 0;
     s_eof = false;
-    s_base_frame = s_file_frame;
+    s_base_frame = g_wav.pos;
     // Silencio en lo que aún no se carga: si el hilo se atrasa no suena audio viejo
     memset(s_ring[0], 0, 2 * RING_FRAMES * sizeof(s16));
     svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)s_ring[0], 2 * RING_FRAMES * sizeof(s16));
@@ -266,7 +227,7 @@ static u32 current_frame(void) {
     u64 p = played_frames();
     if (p > s_written) p = s_written;
     u64 f = s_base_frame + p;
-    return f > s_data_frames ? s_data_frames : (u32)f;
+    return f > g_wav.frames ? g_wav.frames : (u32)f;
 }
 
 // --- Reproductor ----------------------------------------------------------------
@@ -280,9 +241,9 @@ static bool play_track(int i) {
     // Si un archivo no sirve, probar con los siguientes (una vuelta como mucho)
     for (int tries = 0; tries < s_track_count; tries++) {
         s_track = ((i + tries) % s_track_count + s_track_count) % s_track_count;
-        if (wav_open(s_tracks[s_track])) {
+        if (open_track(s_tracks[s_track])) {
             blog("suena %d/%d: %s (%lu Hz, %lu canales, %lu s)", s_track + 1, s_track_count, s_tracks[s_track],
-                 (unsigned long)s_rate, (unsigned long)s_channels, (unsigned long)(s_data_frames / s_rate));
+                 (unsigned long)g_wav.rate, (unsigned long)g_wav.channels, (unsigned long)(g_wav.frames / g_wav.rate));
             s_paused = false;
             start_channels();
             return true;
@@ -295,10 +256,10 @@ static bool play_track(int i) {
 // Guarda qué suena y dónde: los juegos de memoria extendida reinician la consola y el
 // módulo vuelve a arrancar con ellos
 static void state_save(void) {
-    if (!s_file || s_track_count <= 0) return;
+    if (!wav_is_open() || s_track_count <= 0) return;
     FILE* f = fopen(BG_STATE, "w");
     if (!f) return;
-    fprintf(f, "%lu %d %llu\n%s\n", (unsigned long)(s_running ? current_frame() : s_file_frame), (int)s_paused,
+    fprintf(f, "%lu %d %llu\n%s\n", (unsigned long)(s_running ? current_frame() : g_wav.pos), (int)s_paused,
             (unsigned long long)osGetTime(), s_tracks[s_track]);
     fclose(f);
 }
@@ -320,7 +281,7 @@ static bool state_resume(void) {
     for (int i = 0; i < s_track_count; i++) {
         if (strcmp(s_tracks[i], name) != 0) continue;
         s_track = i;
-        if (!wav_open(s_tracks[i])) return false;
+        if (!open_track(s_tracks[i])) return false;
         wav_seek((u32)frame);
         blog("retoma %s en el cuadro %lu%s", name, frame, paused ? " (en pausa)" : "");
         s_paused = paused != 0;
@@ -331,7 +292,7 @@ static bool state_resume(void) {
 }
 
 static void set_paused(bool pause) {
-    if (pause == s_paused || !s_file) return;
+    if (pause == s_paused || !wav_is_open()) return;
     if (pause) {
         u32 at = current_frame();
         stop_channels();
@@ -625,7 +586,7 @@ int main(void) {
     }
     csndExit();
     if (have_hid) hidExit();
-    if (s_file) fclose(s_file);
+    wav_close();
     blog("fin");
     if (svc) {
         srvUnregisterService(BG_SERVICE);
