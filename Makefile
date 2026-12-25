@@ -29,6 +29,7 @@ ROMFS		:=	romfs
 APP_TITLE	:=	Sound3DS
 APP_DESCRIPTION	:=	Sound3DS
 APP_AUTHOR	:=	PeppiDev
+APP_ICON	=	$(TOPDIR)/cia/icon.png
 
 #---------------------------------------------------------------------------------
 # options for code generation
