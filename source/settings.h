@@ -26,11 +26,11 @@ typedef struct {
     int viz;            // diseño del visualizador (VizStyle)
     bool local_viz;     // en Local, arriba: el reproductor con visualizador en vez de las carátulas
     int game;           // minijuego que abre el botón del mando (GAME_*)
-    int rh_level;       // dificultad del juego de ritmo (ChartLevel)
+    int rh_level;       // dificultad de Ritmo y Salto (ChartLevel)
     bool bg_warned;     // no volver a mostrar el aviso de beta del segundo plano
 } Settings;
 
-enum { GAME_CUBE = 0, GAME_RHYTHM, GAME_COUNT };
+enum { GAME_CUBE = 0, GAME_RHYTHM, GAME_JUMP, GAME_BREAKOUT, GAME_COUNT };
 
 extern Settings g_settings;
 

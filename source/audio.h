@@ -101,7 +101,7 @@ int audio_get_playing_samples(int16_t* out_samples, size_t num_samples);
 // chart_feed) antes de sonar, y espera a audio_ahead_release. Al desactivarlo, lo que queda
 // guardado termina de sonar sin cortes.
 #define AUDIO_AHEAD_MS 2500
-bool audio_set_ahead(bool on, int chart_level);   // false = sin memoria
+bool audio_set_ahead(bool on, int chart_config);   // false = sin memoria
 bool audio_ahead_active(void);    // la canción actual va con adelanto
 bool audio_ahead_ready(void);     // ya juntó lo necesario (o la canción es más corta)
 void audio_ahead_release(void);   // que empiece a sonar

@@ -1065,7 +1065,7 @@ void audio_clear_buffers(void) {
     s_audio.ahead.head = s_audio.ahead.count = 0;
     s_audio.ahead.ready = s_audio.ahead.go = false;
     s_audio.ahead.epoch++;
-    if (s_audio.ahead.on) chart_reset((ChartLevel)s_audio.ahead.level);
+    if (s_audio.ahead.on) chart_reset(s_audio.ahead.level);
 
     LightLock_Unlock(&s_audio.decode_lock);
 }

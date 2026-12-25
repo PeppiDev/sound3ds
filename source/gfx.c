@@ -2492,6 +2492,120 @@ static void rt_song_line(const PlaybackViewModel* pb, float y, float z, float w,
     draw_text_centered_z(RT_CX, y, z, 0.40f, color, fit);
 }
 
+// Puntaje, combo y carteles: lo mismo para Ritmo y Salto
+static void rt_overlay(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot) {
+    const UITheme* theme = theme_get_current();
+    const u32 white = C2D_Color32(255, 255, 255, 255);
+    bool live = g->phase == RH_COUNT || g->phase == RH_PLAY;
+    // En Salto el lado izquierdo es del cubo: combo y multiplicador van arriba al centro
+    float combo_x = g->jump ? 176 : 42, combo_y = g->jump ? 42 : 108, mult_x = g->jump ? 236 : 30, mult_y = g->jump ? 28 : 172;
+    // Marcadores a los lados
+    char buf[64];
+    if (live || g->phase == RH_RESULT) {
+        snprintf(buf, sizeof(buf), "%d", g->score);
+        draw_text_z(10, 27, 0.7f, 0.62f, theme->text_primary, buf);
+        if (g->record > 0) {
+            snprintf(buf, sizeof(buf), L("Récord %d"), g->record);
+            draw_text_z(10, 47, 0.7f, 0.36f, theme->text_secondary, buf);
+        }
+        const char* lv = L(s_level_names[g->level]);
+        draw_text_z(SCREEN_TOP_W - 10 - text_width(lv, 0.40f), 29, 0.7f, 0.40f, theme->text_secondary, lv);
+        snprintf(buf, sizeof(buf), "%d%%", (int)(rhythm_accuracy(g) * 100 + 0.5f));
+        if (g->perfect + g->good + g->miss > 0)
+            draw_text_z(SCREEN_TOP_W - 10 - text_width(buf, 0.50f), 44, 0.7f, 0.50f, theme->text_primary, buf);
+        // Avance de la canción, bajo la cabecera
+        if (playback->duration_ms) {
+            float r = fminf((float)playback->elapsed_ms / playback->duration_ms, 1.0f);
+            C2D_DrawRectSolid(0, 22, 0.7f, SCREEN_TOP_W * r, 2, theme->accent);
+        }
+    }
+    if (live) {
+        int m = rhythm_mult(g);
+        if (g->combo >= 5) {
+            float pop = g->last_t < 0.12f ? 1.0f + 0.25f * (1.0f - g->last_t / 0.12f) : 1.0f;
+            snprintf(buf, sizeof(buf), "%d", g->combo);
+            draw_text_centered_z(combo_x, combo_y - 6 * pop, 0.7f, 0.80f * pop, m > 1 ? theme->accent : theme->text_primary, buf);
+            draw_text_centered_z(combo_x, combo_y + 24, 0.7f, 0.38f, theme->text_secondary, "combo");
+        }
+        // Multiplicador: diez rayitas hasta el siguiente
+        snprintf(buf, sizeof(buf), "x%d", m);
+        draw_text_centered_z(mult_x, mult_y, 0.7f, 0.62f, m > 1 ? theme->accent : theme->text_muted, buf);
+        for (int i = 0; i < 10; i++) {
+            bool on = m == 4 || i < g->combo % 10;
+            C2D_DrawRectSolid(mult_x - 22 + i * 5, mult_y + 22, 0.7f, 3.5f, 8, on ? theme->accent : with_alpha(theme->text_muted, 80));
+        }
+        MascotViewModel mv = *mascot;
+        if (mv.state == MASCOT_LOADING && g->phase == RH_PLAY) mv.state = MASCOT_DANCE;
+        if (!g->jump) draw_mascot(366, 226, 0.72f, &mv, theme);
+
+        if (g->phase == RH_PLAY && g->last_t < 0.45f) {
+            static const char* const names[4] = { "", "¡Perfecto!", "Bien", "Fallo" };
+            u32 col = g->last == RH_PERFECT ? C2D_Color32(255, 224, 90, 255) : g->last == RH_GOOD ? white
+                                                                             : C2D_Color32(248, 113, 113, 255);
+            float p = g->last_t / 0.45f, k = p > 0.6f ? (1 - p) / 0.4f : 1;
+            draw_text_centered_z(RT_CX, (g->jump ? 104 : 150) - 8 * p, 0.72f, g->last == RH_PERFECT ? 0.62f : 0.54f,
+                                 with_alpha(col, (u8)(255 * k)), names[g->last]);
+        }
+    }
+
+    // Carteles
+    if (!playback->is_playing && live) {
+        fill_round_rect(105, 84, 190, 66, 10, 0.80f, with_alpha(theme->panel_bg, 245));
+        draw_text_centered_z(RT_CX, 91, 0.85f, 0.6f, theme->text_primary, "En pausa");
+        draw_text_centered_z(RT_CX, 116, 0.85f, 0.38f, theme->text_secondary, "START: seguir - B: salir del juego");
+        draw_text_centered_z(RT_CX, 131, 0.85f, 0.38f, theme->text_secondary, "X: empezar otra vez");
+    } else if (g->phase == RH_COUNT) {
+        rt_song_line(playback, g->jump ? 72 : 60, 0.85f, g->jump ? 240 : 150, g->jump ? theme->text_primary : white);
+        bool wait = g->clock <= -RHYTHM_HOLD_MS + 1;
+        int left = (int)ceilf(-g->clock / 1000.0f);
+        if (wait && g->phase_t > 2.0f) {
+            draw_text_centered_z(RT_CX, 100, 0.85f, 0.5f, g->jump ? theme->text_primary : white, "Escuchando la canción...");
+        } else {
+            float p = 1.0f - (left + g->clock / 1000.0f);   // 1 al empezar cada segundo
+            snprintf(buf, sizeof(buf), "%d", left < 1 ? 1 : left);
+            float sc = 1.3f + 0.5f * p;
+            draw_text_centered_z(RT_CX, 118 - 15 * sc, 0.85f, sc, with_alpha(g->jump ? theme->text_primary : white, (u8)(110 + 145 * p)), buf);
+            if (g->jump) draw_text_centered_z(RT_CX, 148, 0.85f, 0.42f, theme->text_secondary, "Salta con A justo en cada golpe");
+        }
+    } else if (g->phase == RH_IDLE || g->phase == RH_OFFER) {
+        fill_round_rect(82, 62, 236, 104, 12, 0.80f, with_alpha(theme->panel_bg, 248));
+        draw_text_centered_z(RT_CX, 69, 0.85f, 0.62f, theme->text_primary, g->jump ? "Salto" : "Juego de ritmo");
+        if (g->phase == RH_IDLE) {
+            draw_text_centered_z(RT_CX, 100, 0.85f, 0.42f, theme->text_secondary,
+                                 g->radio ? "Las radios no se pueden jugar" : "Elige una canción abajo para jugarla");
+        } else {
+            rt_song_line(playback, 95, 0.85f, 214, theme->accent);
+            draw_text_centered_z(RT_CX, 114, 0.85f, 0.42f, theme->text_primary, "X: jugar desde el principio");
+        }
+        snprintf(buf, sizeof(buf), L("Y: dificultad (%s)"), L(s_level_names[g->level]));
+        draw_text_centered_z(RT_CX, 138, 0.85f, 0.42f, theme->text_secondary, buf);
+    } else if (g->phase == RH_RESULT) {
+        fill_round_rect(68, 40, 264, 176, 12, 0.80f, with_alpha(theme->panel_bg, 250));
+        rt_song_line(playback, 47, 0.85f, 240, theme->text_secondary);
+        float pop = g->phase_t < 0.25f ? 1.6f - 0.6f * g->phase_t / 0.25f : 1.0f;
+        draw_text_centered_z(118, 96 - 30 * pop, 0.86f, 2.0f * pop, theme->accent, rhythm_grade(g));
+        snprintf(buf, sizeof(buf), "%d", g->score);
+        draw_text_centered_z(236, 68, 0.85f, 0.85f, theme->text_primary, buf);
+        if (g->new_record) draw_text_centered_z(236, 96, 0.85f, 0.42f, theme->accent, "¡Nuevo récord!");
+        else if (g->practice) draw_text_centered_z(236, 96, 0.85f, 0.36f, theme->text_muted, "Práctica: sin récord");
+        else {
+            snprintf(buf, sizeof(buf), L("Récord %d"), g->record);
+            draw_text_centered_z(236, 96, 0.85f, 0.42f, theme->text_secondary, buf);
+        }
+        const char* lbl[4] = { "Perfecto", "Bien", "Fallo", "Mejor combo" };
+        int val[4] = { g->perfect, g->good, g->miss, g->best_combo };
+        for (int i = 0; i < 4; i++) {
+            float x = 105 + i * 63.5f;
+            snprintf(buf, sizeof(buf), "%d", val[i]);
+            draw_text_centered_z(x, 128, 0.85f, 0.56f, theme->text_primary, buf);
+            draw_text_centered_z(x, 148, 0.85f, 0.34f, theme->text_muted, lbl[i]);
+        }
+        draw_text_centered_z(RT_CX, 176, 0.85f, 0.40f, theme->text_secondary, "A: siguiente - X: repetir");
+        snprintf(buf, sizeof(buf), L("Y: dificultad (%s)"), L(s_level_names[g->level]));
+        draw_text_centered_z(RT_CX, 192, 0.85f, 0.40f, theme->text_secondary, buf);
+    }
+}
+
 void gfx_render_rhythm_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot) {
     const UITheme* theme = theme_get_current();
     begin_top(theme, playback);
@@ -2571,109 +2685,210 @@ void gfx_render_rhythm_top(const PlaybackViewModel* playback, const RhythmState*
         }
     }
 
-    // Marcadores a los lados
-    char buf[64];
-    if (live || g->phase == RH_RESULT) {
-        snprintf(buf, sizeof(buf), "%d", g->score);
-        draw_text_z(10, 27, 0.7f, 0.62f, theme->text_primary, buf);
-        if (g->record > 0) {
-            snprintf(buf, sizeof(buf), L("Récord %d"), g->record);
-            draw_text_z(10, 47, 0.7f, 0.36f, theme->text_secondary, buf);
-        }
-        const char* lv = L(s_level_names[g->level]);
-        draw_text_z(SCREEN_TOP_W - 10 - text_width(lv, 0.40f), 29, 0.7f, 0.40f, theme->text_secondary, lv);
-        snprintf(buf, sizeof(buf), "%d%%", (int)(rhythm_accuracy(g) * 100 + 0.5f));
-        if (g->perfect + g->good + g->miss > 0)
-            draw_text_z(SCREEN_TOP_W - 10 - text_width(buf, 0.50f), 44, 0.7f, 0.50f, theme->text_primary, buf);
-        // Avance de la canción, bajo la cabecera
-        if (playback->duration_ms) {
-            float r = fminf((float)playback->elapsed_ms / playback->duration_ms, 1.0f);
-            C2D_DrawRectSolid(0, 22, 0.7f, SCREEN_TOP_W * r, 2, theme->accent);
-        }
+    rt_overlay(playback, g, mascot);
+}
+
+// ---------------------------------------------------------------------------
+// Salto: el cubo corre y los obstáculos llegan con los golpes de la canción
+// ---------------------------------------------------------------------------
+
+#define JP_X 92.0f          // dónde corre el cubo
+#define JP_GROUND 206.0f
+#define JP_HEIGHT 60.0f     // altura del salto
+
+void gfx_render_jump_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot) {
+    static const float speeds[CHART_LEVELS] = { 0.200f, 0.225f, 0.250f };   // px por ms
+    const UITheme* theme = theme_get_current();
+    begin_top(theme, playback);
+    const u32 white = C2D_Color32(255, 255, 255, 255);
+    bool live = g->phase == RH_COUNT || g->phase == RH_PLAY;
+    float energy = mascot->energy > 1 ? 1 : mascot->energy;
+    float now = g->clock - g->cal, speed = speeds[g->level];
+
+    // Ciudad de fondo: los edificios son el visualizador
+    const Spectrum* sp = fft_spectrum();
+    for (int i = 0; i < FFT_LEVELS; i++) {
+        float h = 12 + 92 * sp->slow[i], w = SCREEN_TOP_W / (float)FFT_LEVELS;
+        C2D_DrawRectSolid(i * w, JP_GROUND - h, 0.15f, w - 2, h, with_alpha(viz_color(theme, i / (float)FFT_LEVELS), 46));
     }
+
+    // Suelo: avanza con la canción
+    u32 ground = lerp_color(theme->bg_top, C2D_Color32(8, 8, 16, 255), 0.82f);
+    C2D_DrawRectSolid(0, JP_GROUND, 0.20f, SCREEN_TOP_W, SCREEN_TOP_H - JP_GROUND, ground);
+    C2D_DrawRectSolid(0, JP_GROUND, 0.22f, SCREEN_TOP_W, 2 + 2 * energy, theme->accent);
+    float off = fmodf(now * speed, 40.0f);
+    if (off < 0) off += 40.0f;
+    for (int i = 0; i <= 11; i++) {
+        float x = i * 40.0f - off;
+        fill_quad(x + 6, JP_GROUND + 6, x + 22, JP_GROUND + 6, x + 12, SCREEN_TOP_H, x - 4, SCREEN_TOP_H, 0.21f, C2D_Color32(255, 255, 255, 16));
+    }
+
+    // Obstáculos: cada uno cruza al cubo en la mitad del salto. Encima, una nota de premio
+    const u32 noise = theme_get_current_id() == THEME_POCKET_LCD ? theme->text_primary : C2D_Color32(239, 68, 68, 255);
     if (live) {
-        int m = rhythm_mult(g);
-        if (g->combo >= 5) {
-            float pop = g->last_t < 0.12f ? 1.0f + 0.25f * (1.0f - g->last_t / 0.12f) : 1.0f;
-            snprintf(buf, sizeof(buf), "%d", g->combo);
-            draw_text_centered_z(42, 108 - 6 * pop, 0.7f, 0.80f * pop, m > 1 ? theme->accent : theme->text_primary, buf);
-            draw_text_centered_z(42, 132, 0.7f, 0.38f, theme->text_secondary, "combo");
-        }
-        // Multiplicador: diez rayitas hasta el siguiente
-        snprintf(buf, sizeof(buf), "x%d", m);
-        draw_text_centered_z(30, 172, 0.7f, 0.62f, m > 1 ? theme->accent : theme->text_muted, buf);
-        for (int i = 0; i < 10; i++) {
-            bool on = m == 4 || i < g->combo % 10;
-            C2D_DrawRectSolid(8 + i * 5, 194, 0.7f, 3.5f, 8, on ? theme->accent : with_alpha(theme->text_muted, 80));
-        }
-        MascotViewModel mv = *mascot;
-        if (mv.state == MASCOT_LOADING && g->phase == RH_PLAY) mv.state = MASCOT_DANCE;
-        draw_mascot(366, 226, 0.72f, &mv, theme);
-
-        if (g->phase == RH_PLAY && g->last_t < 0.45f) {
-            static const char* const names[4] = { "", "¡Perfecto!", "Bien", "Fallo" };
-            u32 col = g->last == RH_PERFECT ? C2D_Color32(255, 224, 90, 255) : g->last == RH_GOOD ? white
-                                                                             : C2D_Color32(248, 113, 113, 255);
-            float p = g->last_t / 0.45f, k = p > 0.6f ? (1 - p) / 0.4f : 1;
-            draw_text_centered_z(RT_CX, 150 - 8 * p, 0.72f, g->last == RH_PERFECT ? 0.62f : 0.54f,
-                                 with_alpha(col, (u8)(255 * k)), names[g->last]);
+        for (int i = 0; i < RHYTHM_MAX_NOTES; i++) {
+            const RhythmNote* n = &g->notes[i];
+            if (!n->used) continue;
+            float x = JP_X + (n->t + g->jump_len / 2 - now) * speed;
+            if (x < -20 || x > SCREEN_TOP_W + 20) continue;
+            u32 col = n->judge == RH_MISS ? with_alpha(noise, 90) : noise;
+            float y = JP_GROUND;
+            if (n->lane < 2) {
+                // Golpe grave: un bloque de ruido
+                C2D_DrawRectSolid(x - 9, y - 21, 0.42f, 18, 21, col);
+                C2D_DrawRectSolid(x - 5, y - 16, 0.43f, 10, 10, shade(col, 0.45f));
+            } else {
+                // Golpe agudo: una púa
+                draw_tri_z(x, y - 25, x + 11, y, x - 11, y, 0.42f, col);
+                draw_tri_z(x, y - 14, x + 5, y - 2, x - 5, y - 2, 0.43f, shade(col, 0.45f));
+            }
+            if (!n->judge) {
+                fill_circle(x, y - JP_HEIGHT - 16, 0.40f, 10, with_alpha(theme->accent, 45));
+                icon_note(x - 3, y - JP_HEIGHT - 12, 13, theme->accent);
+            } else if (n->judge != RH_MISS && g->last_t < 0.3f && now - n->t < g->jump_len / 2 + 300) {
+                float p = g->last_t / 0.3f;
+                draw_ring(JP_X, y - JP_HEIGHT - 14, 8 + 22 * p, n->judge == RH_PERFECT ? 3.0f : 1.8f,
+                          with_alpha(n->judge == RH_PERFECT ? white : theme->accent, (u8)(230 * (1 - p))));
+            }
         }
     }
 
-    // Carteles
-    if (!playback->is_playing && live) {
-        fill_round_rect(105, 84, 190, 66, 10, 0.80f, with_alpha(theme->panel_bg, 245));
-        draw_text_centered_z(RT_CX, 91, 0.85f, 0.6f, theme->text_primary, "En pausa");
-        draw_text_centered_z(RT_CX, 116, 0.85f, 0.38f, theme->text_secondary, "START: seguir - B: salir del juego");
-        draw_text_centered_z(RT_CX, 131, 0.85f, 0.38f, theme->text_secondary, "X: empezar otra vez");
-    } else if (g->phase == RH_COUNT) {
-        rt_song_line(playback, 60, 0.85f, 150, white);
-        bool wait = g->clock <= -RHYTHM_HOLD_MS + 1;
-        int left = (int)ceilf(-g->clock / 1000.0f);
-        if (wait && g->phase_t > 2.0f) {
-            draw_text_centered_z(RT_CX, 100, 0.85f, 0.5f, white, "Escuchando la canción...");
-        } else {
-            float p = 1.0f - (left + g->clock / 1000.0f);   // 1 al empezar cada segundo
-            snprintf(buf, sizeof(buf), "%d", left < 1 ? 1 : left);
-            float sc = 1.3f + 0.5f * p;
-            draw_text_centered_z(RT_CX, 118 - 15 * sc, 0.85f, sc, with_alpha(white, (u8)(110 + 145 * p)), buf);
+    // El cubo: estela en el aire, polvo al caer, y parpadea al chocar
+    if (g->phase != RH_RESULT) {
+        float h = rhythm_height(g) * JP_HEIGHT, base = JP_GROUND - h;
+        fill_ellipse(JP_X, JP_GROUND + 5, 15 - h * 0.12f, 3, 0.45f, C2D_Color32(0, 0, 0, 90));
+        if (h > 0)
+            for (int k = 1; k <= 3; k++) {
+                RhythmState past = { .air = true, .clock = g->clock - k * 28, .jump_at = g->jump_at, .jump_len = g->jump_len };
+                float ph = rhythm_height(&past) * JP_HEIGHT;
+                fill_circle(JP_X - k * 9, JP_GROUND - ph - 13, 0.46f, 9 - k * 2, with_alpha(theme->mascot_body, (u8)(120 - k * 32)));
+            }
+        if (g->land_t < 0.25f && h <= 0)
+            for (int k = 0; k < 4; k++) {
+                float p = g->land_t / 0.25f, dir = k < 2 ? -1 : 1;
+                fill_circle(JP_X + dir * (12 + (k % 2) * 7 + 12 * p), JP_GROUND - 3 - 5 * p, 0.46f, 3.5f * (1 - p) + 0.5f,
+                            with_alpha(theme->text_muted, (u8)(170 * (1 - p))));
+            }
+        bool hurt = g->phase == RH_PLAY && g->last == RH_MISS && g->last_t < 0.5f;
+        if (!hurt || fmodf(g->last_t, 0.12f) < 0.07f) {
+            MascotViewModel mv = { .state = MASCOT_AWAKE, .energy = h > 0 ? 0 : energy, .state_since = 0 };
+            draw_mascot(JP_X, base, 0.56f, &mv, theme);
         }
-    } else if (g->phase == RH_IDLE || g->phase == RH_OFFER) {
-        fill_round_rect(82, 62, 236, 104, 12, 0.80f, with_alpha(theme->panel_bg, 248));
-        draw_text_centered_z(RT_CX, 69, 0.85f, 0.62f, theme->text_primary, "Juego de ritmo");
-        if (g->phase == RH_IDLE) {
-            draw_text_centered_z(RT_CX, 100, 0.85f, 0.42f, theme->text_secondary,
-                                 g->radio ? "Las radios no se pueden jugar" : "Elige una canción abajo para jugarla");
-        } else {
-            rt_song_line(playback, 95, 0.85f, 214, theme->accent);
-            draw_text_centered_z(RT_CX, 114, 0.85f, 0.42f, theme->text_primary, "X: jugar desde el principio");
+    }
+
+    rt_overlay(playback, g, mascot);
+}
+
+// ---------------------------------------------------------------------------
+// Rompediscos
+// ---------------------------------------------------------------------------
+
+static u32 bk_row_color(const UITheme* th, int row) {
+    if (theme_get_current_id() == THEME_POCKET_LCD) return lerp_color(th->text_primary, th->text_muted, row * 0.12f);
+    return viz_color(th, 1.0f - row / (float)(BK_ROWS - 1));
+}
+
+static void bk_drop_icon(float x, float y, int kind, const UITheme* theme) {
+    static const char* const mark[BK_DROP_KINDS] = { "", "x3", "", "" };
+    const u32 white = C2D_Color32(255, 255, 255, 255);
+    const u32 col[BK_DROP_KINDS] = { C2D_Color32(59, 130, 246, 255), C2D_Color32(16, 185, 129, 255),
+                                     C2D_Color32(249, 115, 22, 255), C2D_Color32(236, 72, 153, 255) };
+    fill_round_rect(x - 13, y - 7, 26, 14, 7, 0.60f, col[kind]);
+    if (kind == BK_WIDE) {
+        C2D_DrawRectSolid(x - 5, y - 1, 0.62f, 10, 2, white);
+        draw_tri_z(x - 9, y, x - 4, y - 4, x - 4, y + 4, 0.62f, white);
+        draw_tri_z(x + 9, y, x + 4, y - 4, x + 4, y + 4, 0.62f, white);
+    } else if (kind == BK_FIRE) {
+        draw_tri_z(x, y - 6, x + 4, y + 1, x - 4, y + 1, 0.62f, white);
+        fill_circle(x, y + 1.5f, 0.62f, 3.6f, white);
+    } else if (kind == BK_LIFE) {
+        icon_heart(x, y, 10, white);
+    } else draw_text_centered_z(x, y - 7, 0.62f, 0.38f, white, mark[kind]);
+    (void)theme;
+}
+
+void gfx_render_breakout_top(const PlaybackViewModel* playback, const BreakoutState* g, float energy) {
+    const UITheme* theme = theme_get_current();
+    begin_top(theme, playback);
+    const u32 white = C2D_Color32(255, 255, 255, 255);
+    float t = anim_time();
+    char buf[64];
+    if (energy > 1) energy = 1;
+    const Spectrum* sp = fft_spectrum();
+
+    // Bloques: cada columna late con su parte del sonido
+    for (int r = 0; r < BK_ROWS; r++) {
+        u32 base = bk_row_color(theme, r);
+        for (int c = 0; c < BK_COLS; c++) {
+            if (!g->hp[r][c]) continue;
+            float v = sp->level[c * (FFT_LEVELS - 1) / (BK_COLS - 1)], grow = 1.2f * v;
+            float x = BK_X(c) - grow / 2, y = BK_Y(r) - grow / 2, w = BK_W + grow, h = BK_H + grow;
+            u32 col = lerp_color(shade(base, 0.72f), base, v);
+            if (g->beat_t > 0) col = lerp_color(col, white, 0.25f);
+            if (g->hit_t[r][c] > 0) col = white;
+            C2D_DrawRectSolid(x + 1, y, 0.40f, w - 2, h, col);
+            C2D_DrawRectSolid(x, y + 1, 0.40f, w, h - 2, col);
+            C2D_DrawRectSolid(x + 2, y + 1, 0.41f, w - 4, 2, with_alpha(white, 70));
+            if (g->hp[r][c] > 1) {   // reforzado: aguanta dos golpes
+                C2D_DrawRectSolid(x + 4, y + 4, 0.42f, w - 8, h - 7, with_alpha(C2D_Color32(0, 0, 0, 255), 80));
+                C2D_DrawRectSolid(x + 7, y + 6, 0.43f, w - 14, h - 11, with_alpha(white, 150));
+            }
         }
-        snprintf(buf, sizeof(buf), L("Y: dificultad (%s)"), L(s_level_names[g->level]));
-        draw_text_centered_z(RT_CX, 138, 0.85f, 0.42f, theme->text_secondary, buf);
-    } else if (g->phase == RH_RESULT) {
-        fill_round_rect(68, 40, 264, 176, 12, 0.80f, with_alpha(theme->panel_bg, 250));
-        rt_song_line(playback, 47, 0.85f, 240, theme->text_secondary);
-        float pop = g->phase_t < 0.25f ? 1.6f - 0.6f * g->phase_t / 0.25f : 1.0f;
-        draw_text_centered_z(118, 96 - 30 * pop, 0.86f, 2.0f * pop, theme->accent, rhythm_grade(g));
-        snprintf(buf, sizeof(buf), "%d", g->score);
-        draw_text_centered_z(236, 68, 0.85f, 0.85f, theme->text_primary, buf);
-        if (g->new_record) draw_text_centered_z(236, 96, 0.85f, 0.42f, theme->accent, "¡Nuevo récord!");
-        else if (g->practice) draw_text_centered_z(236, 96, 0.85f, 0.36f, theme->text_muted, "Práctica: sin récord");
-        else {
-            snprintf(buf, sizeof(buf), L("Récord %d"), g->record);
-            draw_text_centered_z(236, 96, 0.85f, 0.42f, theme->text_secondary, buf);
-        }
-        const char* lbl[4] = { "Perfecto", "Bien", "Fallo", "Mejor combo" };
-        int val[4] = { g->perfect, g->good, g->miss, g->best_combo };
-        for (int i = 0; i < 4; i++) {
-            float x = 105 + i * 63.5f;
-            snprintf(buf, sizeof(buf), "%d", val[i]);
-            draw_text_centered_z(x, 128, 0.85f, 0.56f, theme->text_primary, buf);
-            draw_text_centered_z(x, 148, 0.85f, 0.34f, theme->text_muted, lbl[i]);
-        }
-        draw_text_centered_z(RT_CX, 176, 0.85f, 0.40f, theme->text_secondary, "A: siguiente - X: repetir");
-        snprintf(buf, sizeof(buf), L("Y: dificultad (%s)"), L(s_level_names[g->level]));
-        draw_text_centered_z(RT_CX, 192, 0.85f, 0.40f, theme->text_secondary, buf);
+    }
+
+    for (int i = 0; i < BK_PARTS; i++) {
+        const BreakoutPart* p = &g->parts[i];
+        if (p->life <= 0) continue;
+        C2D_DrawRectSolid(p->x - 2, p->y - 1.5f, 0.55f, 4, 3, with_alpha(bk_row_color(theme, p->row), (u8)(255 * fminf(p->life / 0.4f, 1))));
+    }
+    for (int i = 0; i < BK_DROPS; i++) if (g->drops[i].alive) bk_drop_icon(g->drops[i].x, g->drops[i].y, g->drops[i].kind, theme);
+
+    // Discos: vinilos que giran
+    bool fire = g->fire_t > 0 && (g->fire_t > 1.5f || fmodf(t, 0.2f) < 0.1f);
+    for (int i = 0; i < BK_BALLS; i++) {
+        const BreakoutBall* b = &g->balls[i];
+        if (!b->alive || g->phase == BK_OVER) continue;
+        if (g->phase == BK_PLAYING)
+            for (int k = 1; k <= 3; k++)
+                fill_circle(b->x - b->vx * k * 0.014f, b->y - b->vy * k * 0.014f, 0.50f, BK_BALL_R - k * 0.8f,
+                            with_alpha(fire ? C2D_Color32(249, 115, 22, 255) : theme->accent, (u8)(110 - k * 28)));
+        fill_circle(b->x, b->y, 0.56f, BK_BALL_R + 1, fire ? C2D_Color32(249, 115, 22, 255) : theme->text_primary);
+        fill_circle(b->x, b->y, 0.57f, BK_BALL_R - 1.5f, theme->accent);
+        fill_circle(b->x + 2.2f * cosf(t * 14), b->y + 2.2f * sinf(t * 14), 0.58f, 1, white);
+    }
+
+    // Barra
+    float bx = g->px - g->width / 2;
+    fill_round_rect(bx - 1.5f, BK_PADDLE_Y - 1.5f, g->width + 3, 11, 5.5f, 0.52f, with_alpha(theme->accent, (u8)(70 + 120 * energy)));
+    fill_round_rect(bx, BK_PADDLE_Y, g->width, 8, 4, 0.54f, theme->accent);
+    C2D_DrawRectSolid(bx + 5, BK_PADDLE_Y + 1.5f, 0.55f, g->width - 10, 1.5f, with_alpha(white, 120));
+
+    if (g->bonus_t > 0) {
+        float p = 1 - g->bonus_t / 0.6f;
+        draw_text_centered_z(g->bonus_x, g->bonus_y - 8 - 14 * p, 0.70f, 0.42f, with_alpha(C2D_Color32(255, 214, 60, 255), (u8)(255 * (1 - p))),
+                             "¡Al ritmo! x2");
+    }
+
+    // Marcador
+    snprintf(buf, sizeof(buf), "%d", g->score);
+    draw_text_z(10, 26, 0.7f, 0.6f, theme->text_primary, buf);
+    for (int i = 0; i < g->lives; i++) icon_heart(100 + i * 14, 37, 11, C2D_Color32(239, 68, 68, 255));
+    snprintf(buf, sizeof(buf), L("Nivel %d"), g->stage);
+    draw_text_centered_z(214, 29, 0.7f, 0.42f, theme->text_secondary, buf);
+    snprintf(buf, sizeof(buf), L("Récord %d"), g->best);
+    draw_text_z(SCREEN_TOP_W - 10 - text_width(buf, 0.42f), 29, 0.7f, 0.42f, theme->text_secondary, buf);
+
+    if (g->phase == BK_READY) {
+        draw_text_centered_z(200, 168, 0.85f, 0.46f, theme->text_primary, "X: lanzar el disco");
+        draw_text_centered_z(200, 186, 0.85f, 0.36f, theme->text_muted, "Analógico: mover - romper al ritmo vale doble");
+    } else if (g->phase == BK_OVER) {
+        fill_round_rect(100, 74, 200, 100, 10, 0.93f, with_alpha(theme->panel_bg, 240));
+        draw_text_centered_z(200, 80, 0.95f, 0.6f, theme->text_primary, "Fin de la partida");
+        snprintf(buf, sizeof(buf), L("Puntos %d"), g->score);
+        draw_text_centered_z(200, 108, 0.95f, 0.5f, theme->accent, buf);
+        draw_text_centered_z(200, 130, 0.95f, 0.4f, g->new_best ? theme->accent : theme->text_secondary,
+                             g->new_best ? "Nuevo récord" : "Sigue intentando");
+        draw_text_centered_z(200, 152, 0.95f, 0.36f, theme->text_muted, "X para jugar otra vez");
     }
 }
 
@@ -2781,8 +2996,8 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112, 32, 100 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40, 62, 62 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112, 32, 122 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40, 84, 62 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
 static const float s_set_tab_x[SETTINGS_PAGES] = { 84, 128, 198, 246 };
@@ -2822,8 +3037,8 @@ static void set_option_rect(int row, int k, float* x, float* y, float* w, float*
     } else if (row == SETTINGS_ROW_GAME) {
         *w = (SET_ROW_W - 24 - 6) / 2.0f;
         *h = 18;
-        *x = SET_ROW_X + 12 + k * (*w + 6);
-        *y = s_set_row_y[row] + 20;
+        *x = SET_ROW_X + 12 + (k % 2) * (*w + 6);
+        *y = s_set_row_y[row] + 20 + (k / 2) * 23;
     } else if (row == SETTINGS_ROW_LOCALTOP) {
         *w = (SET_ROW_W - 24 - 6) / 2.0f;
         *h = 16;
@@ -2852,7 +3067,7 @@ int gfx_settings_option_at(int row, int x, int y) {
     }
     int n = row == SETTINGS_ROW_LANG ? 2 : row == SETTINGS_ROW_LID ? 4 : row == SETTINGS_ROW_SLEEP ? SLEEP_OPTS
           : row == SETTINGS_ROW_EQ ? FX_EQ_COUNT : row == SETTINGS_ROW_VIZ ? VIZ_COUNT
-          : row == SETTINGS_ROW_LOCALTOP || row == SETTINGS_ROW_GAME ? 2 : row == SETTINGS_ROW_RHLEVEL ? 3 : 0;
+          : row == SETTINGS_ROW_LOCALTOP ? 2 : row == SETTINGS_ROW_GAME ? GAME_COUNT : row == SETTINGS_ROW_RHLEVEL ? 3 : 0;
     for (int k = 0; k < n; k++) {
         float bx, by, bw, bh;
         set_option_rect(row, k, &bx, &by, &bw, &bh);
@@ -2916,20 +3131,27 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         draw_text(SET_ROW_X + 12, gy + 3, 0.45f, theme->text_primary, "Juego del botón del mando");
         draw_option(SETTINGS_ROW_GAME, 0, st->game == GAME_CUBE, "Cubo vs. Ruido", theme);
         draw_option(SETTINGS_ROW_GAME, 1, st->game == GAME_RHYTHM, "Ritmo", theme);
+        draw_option(SETTINGS_ROW_GAME, 2, st->game == GAME_JUMP, "Salto", theme);
+        draw_option(SETTINGS_ROW_GAME, 3, st->game == GAME_BREAKOUT, "Rompediscos", theme);
         if (st->game == GAME_RHYTHM) snprintf(info, sizeof(info), "%s", L("Toca las notas de la canción que suena"));
+        else if (st->game == GAME_JUMP) snprintf(info, sizeof(info), "%s", L("Salta los obstáculos al ritmo de la canción"));
+        else if (st->game == GAME_BREAKOUT) snprintf(info, sizeof(info), L("Rompe los bloques con el analógico - Récord %d"), st->breakout_best);
         else snprintf(info, sizeof(info), L("Esquiva el ruido con el analógico - Récord %d"), st->cube_best);
-        draw_text_fit(SET_ROW_X + 12, gy + 45, 0.34f, theme->text_muted, info, SET_ROW_W - 24);
+        draw_text_fit(SET_ROW_X + 12, gy + 67, 0.34f, theme->text_muted, info, SET_ROW_W - 24);
 
         float dy = s_set_row_y[SETTINGS_ROW_RHLEVEL];
-        draw_text(SET_ROW_X + 12, dy + 3, 0.45f, theme->text_primary, "Dificultad de Ritmo");
+        draw_text(SET_ROW_X + 12, dy + 3, 0.45f, theme->text_primary, "Dificultad de Ritmo y Salto");
         for (int k = 0; k < CHART_LEVELS; k++) draw_option(SETTINGS_ROW_RHLEVEL, k, st->rh_level == k, s_level_names[k], theme);
         static const char* const how[CHART_LEVELS] = { "2 carriles: cruceta, y cualquiera de A B X Y",
                                                        "4 carriles: izquierda, arriba, X y A",
                                                        "4 carriles, más notas y dobles" };
-        draw_text_fit(SET_ROW_X + 12, dy + 45, 0.34f, theme->text_muted, how[st->rh_level], SET_ROW_W - 24);
+        static const char* const how_jump[CHART_LEVELS] = { "Un botón (A), saltos separados", "Un botón (A), más obstáculos",
+                                                            "Un botón (A), obstáculos seguidos" };
+        draw_text_fit(SET_ROW_X + 12, dy + 45, 0.34f, theme->text_muted,
+                      st->game == GAME_JUMP ? how_jump[st->rh_level] : how[st->rh_level], SET_ROW_W - 24);
         if (st->rh_records > 0) {
             snprintf(info, sizeof(info), L("Récords guardados: %d"), st->rh_records);
-            draw_text_centered(SCREEN_BOT_W / 2.0f, 174, 0.38f, theme->text_secondary, info);
+            draw_text_centered(SCREEN_BOT_W / 2.0f, 196, 0.38f, theme->text_secondary, info);
         }
         draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
                            "Toca una opción o usa la cruceta y A - L/R: página - B: volver");

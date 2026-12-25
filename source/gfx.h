@@ -7,6 +7,7 @@
 #include "theme.h"
 #include "game.h"
 #include "rhythm.h"
+#include "breakout.h"
 #include "lyrics.h"
 
 #define SCREEN_TOP_W    400
@@ -319,6 +320,7 @@ typedef struct {
     int rh_level;        // dificultad del de ritmo
     int rh_records;      // canciones con récord
     int cube_best;       // récord de Cubo vs. Ruido
+    int breakout_best;   // y de Rompediscos
     int eq;              // ecualizador (FX_EQ_*)
     bool norm;           // volumen normalizado
     float norm_db;       // lo que ajusta ahora a la canción que suena
@@ -370,6 +372,8 @@ void gfx_render_game_top(const PlaybackViewModel* playback, const GameState* g, 
 
 // Juego de ritmo: pista con las notas de la canción que suena
 void gfx_render_rhythm_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot);
+void gfx_render_jump_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot);
+void gfx_render_breakout_top(const PlaybackViewModel* playback, const BreakoutState* g, float energy);
 
 // Pantalla superior de una playlist abierta: carátula, datos y lo que suena
 void gfx_render_playlist_top(const PlaylistTopViewModel* pl, const PlaybackViewModel* playback,

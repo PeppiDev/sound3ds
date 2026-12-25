@@ -4,6 +4,9 @@
 // Juego de ritmo para la pantalla superior: las notas salen de la canción que suena
 // (chart.c) y se tocan con ← ↑ (mano izquierda) y X A (derecha). Aquí van las reglas, el
 // puntaje y los récords; main.c maneja el audio y gfx.c dibuja.
+//
+// Salto usa lo mismo con otra acción: en cada golpe llega un obstáculo y hay que saltarlo.
+// Saltar justo en el golpe lo pasa por el punto más alto.
 
 #include <3ds.h>
 #include <stdbool.h>
@@ -33,6 +36,11 @@ typedef struct {
 typedef struct {
     RhythmPhase phase;
     ChartLevel level;
+    bool jump;               // es Salto, no Ritmo
+    float jump_len;          // ms que dura un salto
+    float jump_at;           // ms de la canción en que despegó
+    bool air, queued;        // en el aire; tocó saltar justo antes de caer
+    float land_t;            // s desde que cayó
     bool radio;              // RH_IDLE porque es una radio
     float clock;             // ms de la canción, suavizado
     float approach;          // ms que tarda una nota en llegar
@@ -64,7 +72,7 @@ void rhythm_init(RhythmState* g);
 void rhythm_set_phase(RhythmState* g, RhythmPhase p);
 
 // Canción nueva desde el principio: puntaje en cero y cuenta regresiva
-void rhythm_begin(RhythmState* g, ChartLevel level, const char* title, const char* artist);
+void rhythm_begin(RhythmState* g, ChartLevel level, bool jump, const char* title, const char* artist);
 
 // Un cuadro. pos_ms: lo que se oye; ready: ya hay audio guardado. Devuelve true cuando
 // termina la cuenta y hay que soltar el audio.
@@ -72,6 +80,9 @@ bool rhythm_update(RhythmState* g, float dt, uint32_t pos_ms, bool playing, bool
 
 // Terminó la canción: resultado y récord
 void rhythm_finish(RhythmState* g);
+
+// Salto: altura del cubo (0..1) ahora mismo
+float rhythm_height(const RhythmState* g);
 
 int rhythm_mult(const RhythmState* g);          // x1..x4 según el combo
 float rhythm_accuracy(const RhythmState* g);    // 0..1

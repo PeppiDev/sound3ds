@@ -12,9 +12,12 @@
 #define CHART_LANES 4        // 0 y 1 mano izquierda (graves), 2 y 3 mano derecha (agudos)
 
 typedef enum { CHART_EASY = 0, CHART_NORMAL, CHART_HARD, CHART_LEVELS } ChartLevel;
+// Para Salto: una sola acción, con tiempo de caer entre una y otra (CHART_JUMP + dificultad)
+#define CHART_JUMP 3
+#define CHART_CONFIGS 6
 
 // Lo que el análisis necesita oír después de un golpe antes de decidir (en ms, el peor caso)
-#define CHART_DELAY_MS 680
+#define CHART_DELAY_MS 840
 
 typedef struct {
     uint32_t ms;             // desde la primera muestra entregada tras chart_reset
@@ -22,7 +25,7 @@ typedef struct {
 } ChartNote;
 
 // Empieza una canción
-void chart_reset(ChartLevel level);
+void chart_reset(int config);
 
 // Audio estéreo de 16 bits, en trozos de cualquier tamaño (hilo de audio)
 void chart_feed(const int16_t* pcm, size_t n, int rate);

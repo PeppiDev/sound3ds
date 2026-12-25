@@ -30,10 +30,13 @@ typedef struct {
     int run;                 // notas seguidas permitidas en el mismo carril
 } LevelCfg;
 
-static const LevelCfg s_cfg[CHART_LEVELS] = {
+static const LevelCfg s_cfg[CHART_CONFIGS] = {
     { 0.44f, 0.62f, 4 },
     { 0.24f, 0.42f, 4 },
     { 0.14f, 0.26f, 3 },
+    { 0.62f, 0.66f, 4 },   // Salto
+    { 0.47f, 0.52f, 4 },
+    { 0.37f, 0.40f, 4 },
 };
 
 typedef struct {
@@ -51,7 +54,7 @@ static uint16_t s_rev[HALF];
 static bool s_tables = false;
 
 static struct {
-    ChartLevel level;
+    int level;
     int rate;
     int edge[BANDS + 1];
     int low_bands;
@@ -111,10 +114,10 @@ static void set_rate(int rate) {
     }
 }
 
-void chart_reset(ChartLevel level) {
+void chart_reset(int level) {
     if (!s_tables) make_tables();
     memset(&s_ch, 0, sizeof(s_ch));
-    s_ch.level = level < CHART_LEVELS ? level : CHART_NORMAL;
+    s_ch.level = level >= 0 && level < CHART_CONFIGS ? level : CHART_NORMAL;
     s_ch.last_at = -1000;
     s_ch.last_double = -1000;
     s_ch.mid_low = 0.5f;
