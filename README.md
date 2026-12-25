@@ -252,8 +252,10 @@ The project uses an isolated **Podman** container with the official `devkitpro/d
 
 ### 1. Build the `.3dsx`
 ```bash
+./scripts/build_bg.sh
 ./scripts/build.sh
 ```
+`build_bg.sh` builds the background mode module that the app carries inside. Without it, the app builds the same but without that mode.
 
 ### 2. Run it in the Azahar emulator (Citra fork)
 ```bash

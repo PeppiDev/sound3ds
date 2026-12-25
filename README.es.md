@@ -252,8 +252,10 @@ El proyecto utiliza un contenedor aislado con **Podman** y el toolchain oficial 
 
 ### 1. Compilar el binario `.3dsx`
 ```bash
+./scripts/build_bg.sh
 ./scripts/build.sh
 ```
+`build_bg.sh` compila el módulo del modo segundo plano, que la app lleva dentro. Sin él, la app compila igual pero sin ese modo.
 
 ### 2. Ejecutar en el emulador Azahar (Citra Fork)
 ```bash
