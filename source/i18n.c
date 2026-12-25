@@ -322,7 +322,6 @@ static const char* const s_pairs[][2] = {
     {"Preparando el menú HOME", "Setting up the HOME Menu"},
     {"Iniciando la música", "Starting the music"},
     {"Deteniendo la música", "Stopping the music"},
-    {"Enviando el diagnóstico", "Sending diagnostics"},
     {"No apagues la consola", "Don't turn off the console"},
     {"Preparando tu música", "Preparing your music"},
     {"Calculando cuánto falta", "Working out the time left"},

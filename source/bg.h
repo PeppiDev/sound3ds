@@ -51,9 +51,4 @@ extern int bg_last_skipped;
 // El menú HOME quedó con el módulo como dependencia (1), no se intentó (0) o falló (-1)
 extern int bg_last_menu;
 
-#ifdef BG_DIAG
-// Compilación de diagnóstico: envía debug.log y bg.log al PC de desarrollo
-bool bg_send_diag(void);
-#endif
-
 #endif // BG_H

@@ -1,6 +1,6 @@
 # Historial de cambios
 
-## [1.0.0] - en desarrollo
+## [1.0.0] - 2026-12-25
 
 ### Añadido
 - **Modo segundo plano (beta)**: la música sigue en el menú HOME y dentro de los juegos. En Local, **(Y)** → **Usar esta lista en segundo plano** toma el álbum, la playlist o la lista que se ve (hasta 200 canciones). Cada canción se convierte **una sola vez** a un formato liviano que queda guardado en la SD; se puede seguir usando la app mientras tanto y, si la consola se apaga, al volver a abrir Sound3DS se ofrece seguir donde quedó. Sound3DS Share 1.3.0 puede enviarlas ya convertidas. Las versiones livianas no aparecen en la biblioteca: las canciones que ya tienen una llevan un punto en la lista, y en Configuración → **Reproducción** → **Música de segundo plano** se pueden ver o borrar. Se activa en Configuración → **Reproducción** (antes de activarlo muestra un aviso con sus límites) y se controla con SELECT + A (pausa), X (siguiente), Y (anterior) y B (salir). Necesita Luma3DS con **Enable loading external FIRMs and modules** y **Enable game patching**. Desde **Configuración → Segundo plano** se elige qué suena: un álbum, una playlist o todo lo ya preparado. Mientras está activo, reproducir algo en Sound3DS avisa que sonarían a la vez y ofrece detenerlo.

@@ -849,7 +849,15 @@ static void play_radio(int pos) {
     network_artwork_async(NULL);
     s_playback.artwork_loading = false;
     s_local_art_album = -1;
-    dlog("radio: %s", url);
+    {
+        // Solo el servidor: la dirección puede llevar usuario o clave, y el registro se comparte
+        const char* h = strstr(url, "://");
+        h = h ? h + 3 : url;
+        size_t n = strcspn(h, "/?#");
+        const char* at = memchr(h, '@', n);
+        if (at) { n -= (size_t)(at + 1 - h); h = at + 1; }
+        dlog("radio: %.*s", (int)n, h);
+    }
 
     SearchViewModel* v = &s_local_view;
     v->selected_index = -1;

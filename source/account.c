@@ -249,7 +249,7 @@ void account_init(void) {
         s_acc.obtained_at = (long long)json_number_value(json_object_get(root, "obtained_at"));
         s_acc.loaded = true;
         s_acc.gen = 1;
-        dlog("cuenta: cargada (%s), edad %lld s", s_acc.username, (long long)time(NULL) - s_acc.obtained_at);
+        dlog("cuenta: cargada, edad %lld s", (long long)time(NULL) - s_acc.obtained_at);
     } else {
         dlog("cuenta: account.json invalido");
     }
@@ -301,7 +301,7 @@ bool account_import(const char* json_text, char* user_out, size_t user_sz, char*
         }
         LightLock_Unlock(&s_acc.lock);
         LightLock_Unlock(&s_acc.refresh_lock);
-        dlog("cuenta: importada desde el PC (%s)", ok ? name : "error");
+        dlog("cuenta: importada desde el PC (%s)", ok ? "ok" : "error");
     }
     // El objeto JSON tenía los tokens: limpiarlos antes de liberarlo
     const char* keys[2] = { "access_token", "refresh_token" };
