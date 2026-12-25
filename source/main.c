@@ -13,6 +13,7 @@
 #include "account.h"
 #include "qrscan.h"
 #include "local.h"
+#include "loudness.h"
 #include "debuglog.h"
 #include "game.h"
 #include "library.h"
@@ -472,6 +473,7 @@ static void lyrics_tick(void) {
     bool song = s_playing_src == SRC_LOCAL && s_radio_k < 0 && s_local_playing >= 0 && s_local_playing < s_local_count;
     lyrics_request(song ? s_local_all[s_local_playing].path : "");
     lyrics_poll();
+    loudness_poll();
     s_lyrics_vm.ly = lyrics_current();
     s_lyrics_vm.generation = lyrics_generation();
     s_lyrics_vm.loading = lyrics_loading();
@@ -824,6 +826,7 @@ static void play_radio(int pos) {
             v->cursor = r;
             v->page = r / LIST_ROWS;
         }
+    loudness_begin_stream(url);
     finish_start(network_start_live(url));
 }
 
@@ -874,6 +877,9 @@ static void play_track(TrackSource src, int idx) {
     s_playback.duration_ms = t->is_preview ? 30 * 1000 : t->duration_ms; // las previews duran 30 s
     // La carátula se descarga en segundo plano; mientras tanto se ve el vinilo
     s_playback.artwork_loading = network_artwork_async(t->artwork_url);
+    char loud_id[48];
+    snprintf(loud_id, sizeof(loud_id), "%d:%s", (int)s_source, t->id);
+    loudness_begin_stream(loud_id);
     finish_start(network_start_stream(t->stream_endpoint, t->kind));
 }
 
@@ -1682,6 +1688,15 @@ static void handle_settings_event(const UIEvent* ev) {
                 int k = ev->option > 0 ? ev->option - 1
                       : (s_sleep_opt + (ev->option < 0 ? SLEEP_OPTS - 1 : 1)) % SLEEP_OPTS;
                 sleep_set(k);
+            } else if (row == SETTINGS_ROW_EQ) {
+                g_settings.eq = ev->option > 0 ? ev->option - 1
+                              : (g_settings.eq + (ev->option < 0 ? FX_EQ_COUNT - 1 : 1)) % FX_EQ_COUNT;
+                fx_set_eq(g_settings.eq);
+                settings_save();
+            } else if (row == SETTINGS_ROW_NORM) {
+                g_settings.norm = !g_settings.norm;
+                fx_set_norm(g_settings.norm);
+                settings_save();
             } else if (row == SETTINGS_ROW_BG) {
                 // Si está activo, el botón lo detiene
                 if (bg_running()) bg_toggle(false);
@@ -3023,6 +3038,38 @@ static void autotest_step(void) {
     }
     // "sleep": temporizador para dormir. Por tiempo (acortado a 8 s, se oye el fundido) y
     // al terminar la canción (la siguiente queda en pausa)
+    if (strcmp(query, "fx") == 0) {
+        if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 1) {
+            if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
+            enter_mode(MODE_LOCAL);
+            int al = library_album_of_track(0);
+            for (int i = 0; i < s_vis_count; i++)
+                if (s_vis_albums[i] == al) s_cf_index = i;
+            s_cf_pos = (float)s_cf_index;
+            local_fill_album_view();
+            play_track(SRC_LOCAL, 0);
+            s_settings_open = true;
+            s_settings_vm.cursor = SETTINGS_ROW_EQ;
+            t_stage = now;
+            stage = 2;
+        } else if (stage >= 2 && g_settings.norm && pick == 1) {
+            // "fx" con acción 1: solo anotar cada 3 s mientras avanza el álbum
+            if (now - t_stage > 3000) {
+                t_stage = now;
+                dlog("autotest fx: pista %d %lu s %+.2f dB", s_local_queue_pos, (unsigned long)s_playback.elapsed_ms / 1000,
+                     (double)fx_norm_db());
+            }
+        } else if (stage >= 2 && stage < 10 && now - t_stage > 4000) {
+            dlog("autotest fx: eq=%d norm=%d %+.2f dB, carga %d%%, pista %d, %s", g_settings.eq, (int)g_settings.norm,
+                 (double)fx_norm_db(), audio_get_decode_load_percent(), s_local_queue_pos, audio_get_backend_name());
+            UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_EQ };
+            if (stage == 2) ev.track_index = SETTINGS_ROW_NORM;
+            handle_settings_event(&ev);
+            t_stage = now;
+            stage++;
+        }
+        return;
+    }
     if (strcmp(query, "sleep") == 0) {
         if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 1) {
             if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
@@ -4119,6 +4166,9 @@ int main(int argc, char* argv[]) {
         s_settings_vm.led_rgb = g_settings.led_rgb;
         s_settings_vm.lid_keys = g_settings.lid_keys;
         s_settings_vm.sleep_opt = s_sleep_opt;
+        s_settings_vm.eq = g_settings.eq;
+        s_settings_vm.norm = g_settings.norm;
+        s_settings_vm.norm_db = audio_is_playing() ? fx_norm_db() : 0.0f;
         s_settings_vm.sleep_left_s = sleep_left_s();
         s_settings_vm.bg_available = bg_available();
         if (s_settings_open) {
@@ -4191,6 +4241,7 @@ int main(int argc, char* argv[]) {
     account_exit();
     network_exit();
     dlog("salida: audio");
+    loudness_exit();
     audio_exit();
     dlog("salida: gfx");
     gfx_exit();

@@ -7,11 +7,12 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "fx.h"
 #include "theme.h"
 
 #define SETTINGS_PATH "sdmc:/3ds/sound3ds/settings.ini"
 
-Settings g_settings = { LANG_EN, false, REPEAT_OFF, false, LID_KEYS_TAP };   // inglés por defecto (sin settings.ini)
+Settings g_settings = { LANG_EN, false, REPEAT_OFF, false, LID_KEYS_TAP, 0, false, false };   // inglés por defecto (sin settings.ini)
 
 void settings_load(void) {
     FILE* f = fopen(SETTINGS_PATH, "r");
@@ -24,12 +25,16 @@ void settings_load(void) {
             if (sscanf(line, "repeat=%d", &v) == 1 && v >= REPEAT_OFF && v <= REPEAT_ONE) g_settings.repeat = v;
             if (sscanf(line, "shuffle=%d", &v) == 1) g_settings.shuffle = v != 0;
             if (sscanf(line, "lid_keys=%d", &v) == 1 && v >= LID_KEYS_TAP && v <= LID_KEYS_SEEK) g_settings.lid_keys = v;
+            if (sscanf(line, "eq=%d", &v) == 1 && v >= 0 && v < FX_EQ_COUNT) g_settings.eq = v;
+            if (sscanf(line, "norm=%d", &v) == 1) g_settings.norm = v != 0;
             if (sscanf(line, "bg_warned=%d", &v) == 1) g_settings.bg_warned = v != 0;
             if (sscanf(line, "theme=%d", &v) == 1) theme_set((ThemeId)v);
         }
         fclose(f);
     }
     i18n_set(g_settings.lang);
+    fx_set_eq(g_settings.eq);
+    fx_set_norm(g_settings.norm);
 }
 
 void settings_save(void) {
@@ -37,9 +42,10 @@ void settings_save(void) {
     mkdir("sdmc:/3ds/sound3ds", 0777);
     FILE* f = fopen(SETTINGS_PATH, "w");
     if (!f) return;
-    fprintf(f, "lang=%d\nled_rgb=%d\nrepeat=%d\nshuffle=%d\nlid_keys=%d\ntheme=%d\nbg_warned=%d\n", (int)g_settings.lang,
+    fprintf(f, "lang=%d\nled_rgb=%d\nrepeat=%d\nshuffle=%d\nlid_keys=%d\ntheme=%d\nbg_warned=%d\neq=%d\nnorm=%d\n", (int)g_settings.lang,
             g_settings.led_rgb ? 1 : 0, (int)g_settings.repeat, g_settings.shuffle ? 1 : 0, (int)g_settings.lid_keys,
-            (int)theme_get_current_id(), g_settings.bg_warned ? 1 : 0);
+            (int)theme_get_current_id(), g_settings.bg_warned ? 1 : 0, g_settings.eq,
+            g_settings.norm ? 1 : 0);
     fclose(f);
 }
 

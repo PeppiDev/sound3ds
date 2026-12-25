@@ -21,6 +21,8 @@ typedef struct {
     RepeatMode repeat;
     bool shuffle;
     LidKeys lid_keys;
+    int eq;             // preajuste del ecualizador (FX_EQ_*)
+    bool norm;          // todas las canciones al mismo volumen
     bool bg_warned;     // no volver a mostrar el aviso de beta del segundo plano
 } Settings;
 

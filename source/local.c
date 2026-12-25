@@ -1,4 +1,5 @@
 #include "local.h"
+#include "loudness.h"
 #include "audio.h"
 #include "debuglog.h"
 #include <dirent.h>
@@ -970,6 +971,7 @@ static void local_worker_flac(void) {
     }
     dlog("flac: abierto %luHz %dch %dbits desde %.2f", (unsigned long)fl->sampleRate, fl->channels,
          fl->bitsPerSample, (double)s_local.ratio);
+    loudness_begin_file(s_local.path);
     if (s_local.ratio > 0.0f && fl->totalPCMFrameCount > 0)
         drflac_seek_to_pcm_frame(fl, (drflac_uint64)((double)fl->totalPCMFrameCount * s_local.ratio));
     else
@@ -1005,6 +1007,7 @@ static void local_worker_flac(void) {
             }
             factor = nf;
             dlog("gapless: flac encadenado");
+            loudness_begin_file(s_local.path);
             audio_begin_track(0, 0);
             continue;
         }
@@ -1062,6 +1065,7 @@ static void local_worker(void* arg) {
         }
         rate = lay.rate;
         long offset = lay.begin;
+        loudness_begin_file(s_local.path);
         if (first && s_local.ratio > 0.0f) {
             // Adelantar: sin recorte (la cuenta de muestras ya no sirve)
             offset = audio_start(f);

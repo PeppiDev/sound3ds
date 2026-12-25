@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "fx.h"
 
 #define AUDIO_SAMPLE_RATE   44100
 #define AUDIO_CHANNELS      2
@@ -45,6 +46,11 @@ uint32_t audio_get_position_ms(void);
 // La primera tras audio_clear_buffers solo fija el recorte; las siguientes, al oírse,
 // reinician la posición y suman uno a audio_track_changes.
 void audio_begin_track(uint32_t skip, uint64_t total);
+// Qué tan fuerte es la pista que viene (volumen normalizado). Antes de audio_begin_track y
+// de entregar sus datos; si hay otra sonando, vale desde donde empiece la nueva.
+void audio_set_loudness(const FxLoud* l);
+// Medición terminada, para guardarla. finish: dar por terminada la pista actual (al salir)
+bool audio_take_loudness(FxLoud* out, bool finish);
 // Cambios de pista oídos desde audio_clear_buffers (se actualiza con audio_get_position_ms)
 uint32_t audio_track_changes(void);
 

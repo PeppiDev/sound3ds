@@ -15,7 +15,8 @@
 // Margen detrás del cabezal de reproducción estimado para no pisar audio que aún suena.
 #define CSND_GUARD_SAMPLES  512
 
-#define AUDIO_THREAD_STACK_SZ (32 * 1024)
+// minimp3 y decode_block usan juntos 32 KB: con menos se pisa la memoria de al lado
+#define AUDIO_THREAD_STACK_SZ (64 * 1024)
 
 // Estructura interna del motor de audio
 static struct {
@@ -57,6 +58,10 @@ static struct {
     u64 track_base;
     u64 base_pending;
     bool base_pending_valid;
+    // Sonoridad de la pista siguiente (protegida por ring_lock) y lo que cuesta el procesado
+    FxLoud next_loud;
+    bool next_loud_valid;
+    volatile float fx_load;
     volatile u32 track_changes;
     volatile bool starved; // el ultimo bloque fue solo silencio por falta de datos
     volatile float decode_load; // tiempo de decodificación / duración del audio (media móvil)
@@ -133,16 +138,19 @@ static size_t ring_avail_in_track(bool* bounded) {
 
 // Si ya se consumió la pista anterior entera, pasar a la siguiente: el decodificador
 // empieza limpio (sin la reserva de bits de la otra) y se aplica su recorte
-static void maybe_next_track(size_t filled) {
+static bool maybe_next_track(size_t filled, FxLoud* loud, bool* has_loud) {
     LightLock_Lock(&s_audio.ring_lock);
     bool go = s_audio.next_valid && s_audio.consumed_total >= s_audio.next_pos;
     if (go) {
+        *has_loud = s_audio.next_loud_valid;
+        if (*has_loud) *loud = s_audio.next_loud;
+        s_audio.next_loud_valid = false;
         s_audio.next_valid = false;
         s_audio.seg_skip = s_audio.next_skip;
         s_audio.seg_left = s_audio.next_total ? s_audio.next_total : UINT64_MAX;
     }
     LightLock_Unlock(&s_audio.ring_lock);
-    if (!go) return;
+    if (!go) return false;
     if (s_audio.codec == AUDIO_CODEC_MP3) mp3dec_init(&s_audio.mp3d);
     else if (s_audio.codec == AUDIO_CODEC_AAC && s_audio.aacd) AACFlushCodec(s_audio.aacd);
     // La posición se reinicia cuando se oiga la primera muestra de la pista nueva
@@ -153,6 +161,7 @@ static void maybe_next_track(size_t filled) {
     dlog("gapless: cambio de pista en muestra %llu (recorte %lu)", (unsigned long long)s_audio.base_pending,
          (unsigned long)s_audio.seg_skip);
 #endif
+    return true;
 }
 
 static void apply_sample_rate(int rate);
@@ -313,11 +322,21 @@ static int next_pcm_frame(int16_t* frame_stereo) {
     return (int)frames;
 }
 
+// Ecualizador y volumen normalizado sobre lo recién decodificado
+static void run_fx(int16_t* pcm, size_t n) {
+    if (n == 0) return;
+    u64 t0 = svcGetSystemTick();
+    fx_process(pcm, n, s_audio.sample_rate);
+    double lasts = (double)n * SYSCLOCK_ARM11 / s_audio.sample_rate;
+    s_audio.fx_load = s_audio.fx_load * 0.9f + (float)((double)(svcGetSystemTick() - t0) / lasts) * 0.1f;
+}
+
 // Llena dst con n muestras estéreo. Si no hay datos MP3 suficientes completa con
 // silencio para que la salida nunca se detenga. Devuelve las muestras reales.
 static size_t decode_block(int16_t* dst, size_t n) {
     size_t filled = 0;
     size_t real = 0;
+    size_t fx_done = 0;   // hasta dónde se procesó (cada pista con su propio ajuste)
 
     if (s_audio.remainder_count > 0) {
         size_t to_take = s_audio.remainder_count - s_audio.remainder_offset;
@@ -334,7 +353,13 @@ static size_t decode_block(int16_t* dst, size_t n) {
 
     int16_t frame_stereo[MINIMP3_MAX_SAMPLES_PER_FRAME * 2];
     while (filled < n) {
-        maybe_next_track(filled);
+        FxLoud loud;
+        bool has_loud = false;
+        if (maybe_next_track(filled, &loud, &has_loud) && has_loud) {
+            run_fx(dst + fx_done * 2, filled - fx_done);
+            fx_done = filled;
+            fx_track(&loud);
+        }
         int samples = s_audio.codec == AUDIO_CODEC_AAC ? next_aac_frame(frame_stereo)
                     : s_audio.codec == AUDIO_CODEC_PCM ? next_pcm_frame(frame_stereo)
                                                        : next_mp3_frame(frame_stereo);
@@ -386,6 +411,7 @@ static size_t decode_block(int16_t* dst, size_t n) {
         if (filled > 0 && filled < n) dlog("gapcheck: bloque incompleto %u/%u", (unsigned)filled, (unsigned)n);
     }
 #endif
+    run_fx(dst + fx_done * 2, filled - fx_done);
     if (filled < n) {
         memset(dst + filled * 2, 0, (n - filled) * 2 * sizeof(int16_t));
     }
@@ -953,7 +979,9 @@ void audio_clear_buffers(void) {
     s_audio.fed_total = 0;
     s_audio.consumed_total = 0;
     s_audio.next_valid = false;
+    s_audio.next_loud_valid = false;
     LightLock_Unlock(&s_audio.ring_lock);
+    fx_flush();
     s_audio.seg_skip = 0;
     s_audio.seg_left = UINT64_MAX;
     s_audio.track_base = 0;
@@ -1031,6 +1059,29 @@ void audio_begin_track(uint32_t skip, uint64_t total) {
     }
 }
 
+void audio_set_loudness(const FxLoud* l) {
+    LightLock_Lock(&s_audio.ring_lock);
+    bool first = s_audio.fed_total == 0;
+    if (!first) {
+        s_audio.next_loud = *l;
+        s_audio.next_loud_valid = true;
+    }
+    LightLock_Unlock(&s_audio.ring_lock);
+    if (first) {
+        LightLock_Lock(&s_audio.decode_lock);
+        fx_track(l);
+        LightLock_Unlock(&s_audio.decode_lock);
+    }
+}
+
+bool audio_take_loudness(FxLoud* out, bool finish) {
+    LightLock_Lock(&s_audio.decode_lock);
+    if (finish) fx_finish();
+    bool got = fx_take_measured(out);
+    LightLock_Unlock(&s_audio.decode_lock);
+    return got;
+}
+
 uint32_t audio_track_changes(void) {
     return s_audio.track_changes;
 }
@@ -1042,7 +1093,7 @@ void audio_set_codec(AudioCodec codec) {
 }
 
 int audio_get_decode_load_percent(void) {
-    return (int)(s_audio.decode_load * 100.0f + 0.5f);
+    return (int)((s_audio.decode_load + s_audio.fx_load) * 100.0f + 0.5f);
 }
 
 AudioCodec audio_get_codec(void) {

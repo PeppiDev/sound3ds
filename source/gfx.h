@@ -252,13 +252,15 @@ typedef struct {
 
 // Pantalla de configuración (abajo)
 // Dos páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
-// cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir y
-// modo segundo plano (experimental).
-#define SETTINGS_ROWS 8
+// cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir,
+// ecualizador, volumen normalizado y modo segundo plano (beta).
+#define SETTINGS_ROWS 10
 #define SETTINGS_PAGES 2
 #define SETTINGS_ROW_SLEEP 5
-#define SETTINGS_ROW_BG 6
-#define SETTINGS_ROW_BGMUSIC 7
+#define SETTINGS_ROW_EQ 6
+#define SETTINGS_ROW_NORM 7
+#define SETTINGS_ROW_BG 8
+#define SETTINGS_ROW_BGMUSIC 9
 #define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
 #define SETTINGS_PAGE_FIRST(page) ((page) == 1 ? SETTINGS_ROW_SLEEP : 0)
 #define SETTINGS_PAGE_LAST(page) ((page) == 1 ? SETTINGS_ROWS - 1 : SETTINGS_ROW_SLEEP - 1)
@@ -303,6 +305,9 @@ typedef struct {
     int lid_keys;        // L/R con la tapa cerrada (LidKeys)
     int sleep_opt;       // temporizador para dormir (0 = no ... SLEEP_OPT_END)
     int sleep_left_s;    // segundos que le quedan (si corre por tiempo)
+    int eq;              // ecualizador (FX_EQ_*)
+    bool norm;           // volumen normalizado
+    float norm_db;       // lo que ajusta ahora a la canción que suena
     bool bg_available;   // la compilación trae el módulo de segundo plano
     bool bg_running;     // el módulo está corriendo
     int bg_songs;        // canciones convertidas y lo que ocupan

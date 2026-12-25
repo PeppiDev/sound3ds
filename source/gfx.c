@@ -2351,8 +2351,8 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 76, 120 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 40, 40, 40 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
 static const float s_set_tab_x[SETTINGS_PAGES] = { 140, 196 };
@@ -2378,12 +2378,12 @@ static void set_option_rect(int row, int k, float* x, float* y, float* w, float*
         *h = 20;
         *x = SET_ROW_X + SET_ROW_W - 8 - (2 - k) * (SET_LANG_W + 4) + 4;
         *y = s_set_row_y[row] + 4;
-    } else if (row == SETTINGS_ROW_SLEEP) {
-        float bw = (SET_ROW_W - 24 - (SLEEP_OPTS - 1) * 4) / (float)SLEEP_OPTS;
+    } else if (row == SETTINGS_ROW_SLEEP || row == SETTINGS_ROW_EQ) {
+        float bw = (SET_ROW_W - 24 - (SLEEP_OPTS - 1) * 4) / (float)SLEEP_OPTS;   // seis las dos filas
         *w = bw;
-        *h = SET_LID_H;
+        *h = 16;
         *x = SET_ROW_X + 12 + k * (bw + 4);
-        *y = s_set_row_y[row] + SET_LID_Y_OFF;
+        *y = s_set_row_y[row] + 19;
     } else {
         float bw = (SET_ROW_W - 24 - 3 * 6) / 4.0f;
         *w = bw;
@@ -2405,7 +2405,8 @@ int gfx_settings_option_at(int row, int x, int y) {
         int line = (int)((y - s_set_row_y[row]) / (s_set_row_h[row] / SET_ACCOUNT_LINES));
         return line < 0 ? 0 : (line >= SET_ACCOUNT_LINES ? SET_ACCOUNT_LINES - 1 : line);
     }
-    int n = row == SETTINGS_ROW_LANG ? 2 : row == SETTINGS_ROW_LID ? 4 : row == SETTINGS_ROW_SLEEP ? SLEEP_OPTS : 0;
+    int n = row == SETTINGS_ROW_LANG ? 2 : row == SETTINGS_ROW_LID ? 4 : row == SETTINGS_ROW_SLEEP ? SLEEP_OPTS
+          : row == SETTINGS_ROW_EQ ? FX_EQ_COUNT : 0;
     for (int k = 0; k < n; k++) {
         float bx, by, bw, bh;
         set_option_rect(row, k, &bx, &by, &bw, &bh);
@@ -2475,6 +2476,27 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         draw_text(SET_ROW_X + SET_ROW_W - 10 - lw, sy + 5, 0.34f, st->sleep_opt ? theme->accent : theme->text_muted, left);
         static const char* const sleep_lbl[SLEEP_OPTS] = { "No", "15 min", "30 min", "60 min", "90 min", "Fin" };
         for (int k = 0; k < SLEEP_OPTS; k++) draw_option(SETTINGS_ROW_SLEEP, k, st->sleep_opt == k, sleep_lbl[k], theme);
+
+        // Ecualizador
+        float ey = s_set_row_y[SETTINGS_ROW_EQ];
+        draw_text(SET_ROW_X + 12, ey + 3, 0.45f, theme->text_primary, "Ecualizador");
+        static const char* const eq_lbl[FX_EQ_COUNT] = { "No", "Graves", "Agudos", "Voz", "Rock", "Parlante" };
+        static const char* const eq_hint[FX_EQ_COUNT] = { "Sonido original", "Más golpe abajo", "Más brillo",
+                                                          "Voces más claras", "Graves y brillo", "Más fuerte sin audífonos" };
+        int eq = st->eq >= 0 && st->eq < FX_EQ_COUNT ? st->eq : 0;
+        float ew = text_width(L(eq_hint[eq]), 0.34f);
+        draw_text(SET_ROW_X + SET_ROW_W - 10 - ew, ey + 5, 0.34f, eq ? theme->accent : theme->text_muted, eq_hint[eq]);
+        for (int k = 0; k < FX_EQ_COUNT; k++) draw_option(SETTINGS_ROW_EQ, k, eq == k, eq_lbl[k], theme);
+
+        // Volumen normalizado, con lo que ajusta a la canción que suena
+        float ny = s_set_row_y[SETTINGS_ROW_NORM];
+        draw_text(SET_ROW_X + 12, ny + 7, 0.45f, theme->text_primary, "Volumen parejo entre canciones");
+        draw_switch(SET_ROW_X + SET_ROW_W - 54, ny + 2, st->norm, theme);
+        if (st->norm) {
+            char db[16];
+            snprintf(db, sizeof(db), "%+.1f dB", (double)st->norm_db);
+            draw_text(SET_ROW_X + SET_ROW_W - 62 - text_width(db, 0.34f), ny + 9, 0.34f, theme->accent, db);
+        }
 
         // Segundo plano: lanza el módulo que sigue tocando sobre otros juegos
         float by = s_set_row_y[SETTINGS_ROW_BG];
