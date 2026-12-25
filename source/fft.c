@@ -1,173 +1,186 @@
 #include "fft.h"
-#include <string.h>
-#include <stdlib.h>
 #include <math.h>
+#include <string.h>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
+#define HALF (FFT_POINTS / 2)    // las muestras reales se empaquetan en una FFT compleja de la mitad
+#define LOW_HZ 60.0f
+#define HIGH_HZ 14000.0f
+#define RANGE_DB 36.0f           // lo que hay entre una barra vacía y una llena
+#define TILT_DB_OCT 3.5f         // la música tiene menos energía en los agudos: compensarlo
+#define QUIET_DB (-46.0f)        // bajo esto no se agranda más (el silencio no debe bailar)
 
-// Tablas precalculadas en punto fijo Q14 (1.0 = 16384)
-static int16_t s_cos_q14[FFT_POINTS / 2];
-static int16_t s_sin_q14[FFT_POINTS / 2];
-static uint8_t s_bit_rev[FFT_POINTS];
-static bool s_fft_initialized = false;
+static float s_win[FFT_POINTS];
+static float s_cos[HALF], s_sin[HALF];
+static uint16_t s_rev[HALF];
+static float s_re[HALF], s_im[HALF], s_pow[HALF + 1];
+static bool s_ready = false;
 
-// Estado de las 16 bandas
-static float s_band_values[FFT_NUM_BANDS];
-static float s_peak_values[FFT_NUM_BANDS];
-
-// Rangos de bins para cada una de las 16 bandas (bins 1 a 63 de una FFT de 128 pts)
-static const uint8_t s_band_start[FFT_NUM_BANDS] = {
-    1,  2,  3,  4,  5,  6,  8, 10,
-   13, 16, 20, 25, 31, 38, 46, 55
-};
-
-static const uint8_t s_band_end[FFT_NUM_BANDS] = {
-    1,  2,  3,  4,  5,  7,  9, 12,
-   15, 19, 24, 30, 37, 45, 54, 63
-};
-
-// Invertir 7 bits (para N = 128 = 2^7)
-static uint8_t reverse_7bits(uint8_t x) {
-    uint8_t res = 0;
-    for (int i = 0; i < 7; i++) {
-        res = (res << 1) | (x & 1);
-        x >>= 1;
-    }
-    return res;
-}
+static Spectrum s_sp;
+static float s_target[FFT_LEVELS], s_fall[FFT_LEVELS], s_hold[FFT_LEVELS], s_peak_fall[FFT_LEVELS];
+static float s_ref_db = -20.0f;  // lo más fuerte de los últimos segundos: llena la barra
+static int s_rate = 0;
+static float s_edge[FFT_LEVELS + 1], s_tilt[FFT_LEVELS];
 
 void fft_init(void) {
-    if (s_fft_initialized) return;
-
-    for (int i = 0; i < FFT_POINTS; i++) {
-        s_bit_rev[i] = reverse_7bits((uint8_t)i);
+    if (s_ready) return;
+    const float pi = 3.14159265f;
+    for (int i = 0; i < FFT_POINTS; i++) s_win[i] = (0.5f - 0.5f * cosf(2 * pi * i / FFT_POINTS)) / 32768.0f;
+    for (int i = 0; i < HALF; i++) {
+        s_cos[i] = cosf(2 * pi * i / FFT_POINTS);
+        s_sin[i] = -sinf(2 * pi * i / FFT_POINTS);
+        int r = 0;
+        for (int b = 1, v = i; b < HALF; b <<= 1, v >>= 1) r = r << 1 | (v & 1);
+        s_rev[i] = (uint16_t)r;
     }
-
-    for (int i = 0; i < FFT_POINTS / 2; i++) {
-        double angle = -2.0 * M_PI * (double)i / (double)FFT_POINTS;
-        s_cos_q14[i] = (int16_t)(cos(angle) * 16384.0);
-        s_sin_q14[i] = (int16_t)(sin(angle) * 16384.0);
-    }
-
-    for (int i = 0; i < FFT_NUM_BANDS; i++) {
-        s_band_values[i] = 0.0f;
-        s_peak_values[i] = 0.0f;
-    }
-
-    s_fft_initialized = true;
+    s_ready = true;
 }
 
-void fft_process(const int16_t* pcm_stereo, size_t num_stereo_samples) {
-    if (!s_fft_initialized) fft_init();
-
-    int32_t real[FFT_POINTS];
-    int32_t imag[FFT_POINTS];
-
-    // 1. Extraer 128 muestras mono con ventana de Hann simplificada
-    size_t count = (num_stereo_samples < FFT_POINTS) ? num_stereo_samples : FFT_POINTS;
-
-    for (size_t i = 0; i < count; i++) {
-        // Downmix estéreo a mono
-        int32_t mono = ((int32_t)pcm_stereo[i * 2] + (int32_t)pcm_stereo[i * 2 + 1]) >> 1;
-        
-        // Ventana Hann aproximada: (1 - cos) usando tabla
-        int window_idx = (i < FFT_POINTS / 2) ? i : (FFT_POINTS - 1 - i);
-        int32_t w_scale = 16384 - s_cos_q14[window_idx]; // 0 a 32768
-        
-        real[s_bit_rev[i]] = (mono * (w_scale >> 2)) >> 14;
-        imag[s_bit_rev[i]] = 0;
+static void set_rate(int rate) {
+    s_rate = rate;
+    float k = powf(HIGH_HZ / LOW_HZ, 1.0f / FFT_LEVELS), hz = LOW_HZ;
+    for (int i = 0; i <= FFT_LEVELS; i++, hz *= k) {
+        s_edge[i] = hz * FFT_POINTS / rate;
+        if (s_edge[i] > HALF - 1) s_edge[i] = HALF - 1;
+        if (i < FFT_LEVELS) s_tilt[i] = TILT_DB_OCT * log2f(hz / 1000.0f);
     }
+}
 
-    for (size_t i = count; i < FFT_POINTS; i++) {
-        real[s_bit_rev[i]] = 0;
-        imag[s_bit_rev[i]] = 0;
+static void transform(const int16_t* pcm) {
+    for (int i = 0; i < HALF; i++) {
+        const int16_t* p = pcm + i * 4;
+        int r = s_rev[i];
+        s_re[r] = (float)(p[0] + p[1]) * 0.5f * s_win[i * 2];
+        s_im[r] = (float)(p[2] + p[3]) * 0.5f * s_win[i * 2 + 1];
     }
-
-    // 2. Cooley-Tukey Radix-2 en punto fijo (7 etapas)
-    for (int len = 2; len <= FFT_POINTS; len <<= 1) {
-        int half_len = len >> 1;
-        int step = FFT_POINTS / len;
-
-        for (int i = 0; i < FFT_POINTS; i += len) {
-            int k = 0;
-            for (int j = 0; j < half_len; j++) {
-                int32_t c = s_cos_q14[k];
-                int32_t s = s_sin_q14[k];
-
-                int32_t u_r = real[i + j];
-                int32_t u_i = imag[i + j];
-
-                // Multiplicacion compleja en Q14
-                int32_t v_r = (real[i + j + half_len] * c - imag[i + j + half_len] * s) >> 14;
-                int32_t v_i = (real[i + j + half_len] * s + imag[i + j + half_len] * c) >> 14;
-
-                real[i + j] = u_r + v_r;
-                imag[i + j] = u_i + v_i;
-
-                real[i + j + half_len] = u_r - v_r;
-                imag[i + j + half_len] = u_i - v_i;
-
-                k += step;
+    for (int len = 2; len <= HALF; len <<= 1) {
+        int h = len >> 1, step = FFT_POINTS / len;
+        for (int j = 0; j < h; j++) {
+            float c = s_cos[j * step], s = s_sin[j * step];
+            for (int a = j; a < HALF; a += len) {
+                int b = a + h;
+                float vr = s_re[b] * c - s_im[b] * s, vi = s_re[b] * s + s_im[b] * c;
+                s_re[b] = s_re[a] - vr;
+                s_im[b] = s_im[a] - vi;
+                s_re[a] += vr;
+                s_im[a] += vi;
             }
         }
     }
+    // Separar las dos mitades empaquetadas. Un tono a todo volumen da potencia 1
+    const float k = 1.0f / (FFT_POINTS / 4.0f);
+    for (int i = 1; i < HALF; i++) {
+        int n = HALF - i;
+        float er = (s_re[i] + s_re[n]) * 0.5f, ei = (s_im[i] - s_im[n]) * 0.5f;
+        float or_ = (s_im[i] + s_im[n]) * 0.5f, oi = (s_re[n] - s_re[i]) * 0.5f;
+        float re = (er + or_ * s_cos[i] - oi * s_sin[i]) * k, im = (ei + or_ * s_sin[i] + oi * s_cos[i]) * k;
+        s_pow[i] = re * re + im * im;
+    }
+    s_pow[0] = s_pow[1];
+    s_pow[HALF] = 0;
+}
 
-    // 3. Magnitud aproximada y agrupacion en 16 bandas
-    for (int b = 0; b < FFT_NUM_BANDS; b++) {
-        int32_t band_sum = 0;
-        int bin_count = s_band_end[b] - s_band_start[b] + 1;
+static float power_at(float bin) {
+    int i = (int)bin;
+    float t = bin - (float)i;
+    return s_pow[i] + (s_pow[i + 1] - s_pow[i]) * t;
+}
 
-        for (int bin = s_band_start[b]; bin <= s_band_end[b]; bin++) {
-            int32_t ar = abs(real[bin]);
-            int32_t ai = abs(imag[bin]);
-            // Aproximacion Alpha-Beta: max(ar, ai) + 0.5 * min(ar, ai)
-            int32_t mag = (ar > ai) ? (ar + (ai >> 1)) : (ai + (ar >> 1));
-            band_sum += mag;
-        }
+static void measure(void) {
+    float db[FFT_LEVELS], top = -120.0f;
+    for (int b = 0; b < FFT_LEVELS; b++) {
+        // Lo más fuerte dentro de la banda (en los graves es más angosta que un punto: se interpola)
+        float a = s_edge[b], z = s_edge[b + 1], p = power_at((a + z) * 0.5f);
+        for (int i = (int)a + 1; (float)i < z; i++) if (s_pow[i] > p) p = s_pow[i];
+        db[b] = 10.0f * log10f(p + 1e-12f) + s_tilt[b];
+        if (db[b] > top) top = db[b];
+    }
+    s_ref_db = top > s_ref_db ? s_ref_db + (top - s_ref_db) * 0.5f : s_ref_db;
+    float ref = s_ref_db > QUIET_DB ? s_ref_db : QUIET_DB;
+    for (int b = 0; b < FFT_LEVELS; b++) {
+        float v = 1.0f + (db[b] - ref) / RANGE_DB;
+        v = v < 0 ? 0 : v > 1 ? 1 : v;
+        s_target[b] = v * (0.25f + 0.75f * v);   // separa más los golpes del fondo
+    }
+}
 
-        int32_t avg_mag = band_sum / bin_count;
-
-        // Escalar a rango 0 - 255 con boost logarítmico para agudos
-        int32_t boost = 10 + b * 2;
-        int32_t scaled = (avg_mag * boost) >> 9;
-        if (scaled > 255) scaled = 255;
-        if (scaled < 0) scaled = 0;
-
-        float target = (float)scaled;
-
-        // Suavizado de subida rapida y caida suave
-        if (target > s_band_values[b]) {
-            s_band_values[b] = target;
+static void animate(float dt) {
+    float up = 1.0f - expf(-dt / 0.022f), lag = 1.0f - expf(-dt / 0.20f);
+    for (int b = 0; b < FFT_LEVELS; b++) {
+        float* v = &s_sp.level[b];
+        if (s_target[b] >= *v) {
+            *v += (s_target[b] - *v) * up;
+            s_fall[b] = 0.25f;
         } else {
-            s_band_values[b] = s_band_values[b] * 0.84f;
+            s_fall[b] += 5.5f * dt;
+            *v -= s_fall[b] * dt;
+            if (*v < s_target[b]) *v = s_target[b];
         }
+        s_sp.slow[b] += (*v - s_sp.slow[b]) * lag;
 
-        // Pico con caida mas lenta (peak cap)
-        if (s_band_values[b] > s_peak_values[b]) {
-            s_peak_values[b] = s_band_values[b];
+        float* p = &s_sp.peak[b];
+        if (*v >= *p) {
+            *p = *v;
+            s_hold[b] = 0.35f;
+            s_peak_fall[b] = 0;
+        } else if (s_hold[b] > 0) {
+            s_hold[b] -= dt;
         } else {
-            s_peak_values[b] -= 2.5f;
-            if (s_peak_values[b] < 0.0f) s_peak_values[b] = 0.0f;
+            s_peak_fall[b] += 1.8f * dt;
+            *p -= s_peak_fall[b] * dt;
+            if (*p < *v) *p = *v;
         }
+    }
+    float bass = 0;
+    for (int b = 0; b < 7; b++) bass += s_sp.level[b];
+    s_sp.bass = bass / 7.0f;
+}
+
+void fft_process(const int16_t* pcm, int rate, float dt) {
+    static bool skip = false;
+    if (!s_ready) fft_init();
+    if (dt > 0.1f) dt = 0.1f;
+    if (dt <= 0) return;
+    if (!pcm) {
+        memset(s_target, 0, sizeof(s_target));
+    } else {
+        if (rate > 0 && rate != s_rate) set_rate(rate);
+        // A 60 cuadros por segundo basta con analizar uno de cada dos; el movimiento se suaviza en todos
+        skip = !skip && dt < 0.022f;
+        if (!skip && s_rate > 0) {
+            transform(pcm);
+            measure();
+        }
+        s_ref_db -= 2.5f * dt;
+        if (s_ref_db < -60.0f) s_ref_db = -60.0f;
+    }
+    animate(dt);
+}
+
+void fft_demo(float t, float dt) {
+    float beat = expf(-4.0f * fmodf(t * 2.0f, 1.0f));
+    for (int b = 0; b < FFT_LEVELS; b++) {
+        float v = 0.42f + 0.22f * sinf(t * 2.3f + b * 0.45f) + 0.16f * sinf(t * 5.1f - b * 0.9f);
+        if (b < 8) v = v * 0.6f + 0.55f * beat;
+        s_target[b] = v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+    animate(dt > 0.1f ? 0.1f : dt);
+}
+
+const Spectrum* fft_spectrum(void) {
+    return &s_sp;
+}
+
+static void pack(const float* v, uint8_t* out) {
+    for (int i = 0; i < FFT_NUM_BANDS; i++) {
+        float m = v[i * 2] > v[i * 2 + 1] ? v[i * 2] : v[i * 2 + 1];
+        out[i] = (uint8_t)(m <= 0 ? 0 : m >= 1 ? 255 : m * 255.0f);
     }
 }
 
 void fft_get_bands(uint8_t out_bands[FFT_NUM_BANDS]) {
-    for (int i = 0; i < FFT_NUM_BANDS; i++) {
-        int v = (int)s_band_values[i];
-        if (v > 255) v = 255;
-        if (v < 0) v = 0;
-        out_bands[i] = (uint8_t)v;
-    }
+    pack(s_sp.level, out_bands);
 }
 
 void fft_get_peaks(uint8_t out_peaks[FFT_NUM_BANDS]) {
-    for (int i = 0; i < FFT_NUM_BANDS; i++) {
-        int v = (int)s_peak_values[i];
-        if (v > 255) v = 255;
-        if (v < 0) v = 0;
-        out_peaks[i] = (uint8_t)v;
-    }
+    pack(s_sp.peak, out_peaks);
 }

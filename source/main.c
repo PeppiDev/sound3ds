@@ -485,6 +485,33 @@ static void lyrics_tick(void) {
 
 // Moverla a mano: arrastrando con el lápiz, o con la cruceta o el analógico apretados.
 // El analógico hacia arriba la abre.
+// Local: qué se ve arriba. Con el visualizador elegido, las carátulas vuelven unos segundos
+// cada vez que se cambia de álbum (si no, no se sabría cuál es)
+#define CF_PEEK_MS 3500
+static bool local_shows_player(void) {
+    static int last = -1;
+    static u64 moved = 0;
+    if (s_cf_index != last) {
+        if (last >= 0) moved = osGetTime();
+        last = s_cf_index;
+    }
+    return g_settings.local_viz && s_playing_src != SRC_NONE && osGetTime() - moved > CF_PEEK_MS;
+}
+
+// Analógico hacia abajo en Local: alternar carátulas y visualizador
+static void local_top_input(void) {
+    static bool was_down = true;
+    circlePosition cp;
+    hidCircleRead(&cp);
+    bool down = cp.dy < -100 && abs(cp.dx) < 70;
+    if (down && !was_down && !s_lyrics_open && !s_show_game) {
+        g_settings.local_viz = !g_settings.local_viz;
+        settings_save();
+        if (g_settings.local_viz && s_playing_src == SRC_NONE) set_status("El visualizador aparece al reproducir");
+    }
+    was_down = down || s_lyrics_open;
+}
+
 static void lyrics_input(u32 kDown, u32 kHeld, touchPosition touch, float dt) {
     static bool dragging = false, cpad_up = true;
     static int last_y = 0;
@@ -1688,6 +1715,15 @@ static void handle_settings_event(const UIEvent* ev) {
                 int k = ev->option > 0 ? ev->option - 1
                       : (s_sleep_opt + (ev->option < 0 ? SLEEP_OPTS - 1 : 1)) % SLEEP_OPTS;
                 sleep_set(k);
+            } else if (row == SETTINGS_ROW_THEME) {
+                open_themes();
+            } else if (row == SETTINGS_ROW_VIZ) {
+                g_settings.viz = ev->option > 0 ? ev->option - 1
+                               : (g_settings.viz + (ev->option < 0 ? VIZ_COUNT - 1 : 1)) % VIZ_COUNT;
+                settings_save();
+            } else if (row == SETTINGS_ROW_LOCALTOP) {
+                g_settings.local_viz = ev->option > 0 ? ev->option == 2 : !g_settings.local_viz;
+                settings_save();
             } else if (row == SETTINGS_ROW_EQ) {
                 g_settings.eq = ev->option > 0 ? ev->option - 1
                               : (g_settings.eq + (ev->option < 0 ? FX_EQ_COUNT - 1 : 1)) % FX_EQ_COUNT;
@@ -3038,6 +3074,38 @@ static void autotest_step(void) {
     }
     // "sleep": temporizador para dormir. Por tiempo (acortado a 8 s, se oye el fundido) y
     // al terminar la canción (la siguiente queda en pausa)
+    // "viz|tema|captura": reproduce, y recorre los diseños (o los temas con su propio diseño)
+    if (strcmp(query, "viz") == 0) {
+        if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 0) {
+            if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
+            enter_mode(MODE_LOCAL);
+            int al = library_album_of_track(0);
+            for (int i = 0; i < s_vis_count; i++)
+                if (s_vis_albums[i] == al) s_cf_index = i;
+            s_cf_pos = (float)s_cf_index;
+            local_fill_album_view();
+            g_settings.local_viz = true;
+            g_settings.viz = 0;
+            theme_set((ThemeId)pick);
+            play_track(SRC_LOCAL, 0);
+            seek_to(0.45f);
+            t_stage = now;
+            stage = 2;
+        } else if (stage >= 2 && stage < 2 + THEME_COUNT - 1 && now - t_stage > 5000) {
+            if (dl) g_settings.viz = 1 + (stage - 1) % (VIZ_COUNT - 1);   // un solo tema, todos los diseños
+            else theme_set((ThemeId)(stage - 1));
+            t_stage = now;
+            stage++;
+        } else if (stage == 2 + THEME_COUNT - 1 && now - t_stage > 5000) {
+            theme_set((ThemeId)0);
+            s_settings_open = true;
+            s_settings_vm.cursor = SETTINGS_ROW_VIZ;
+            UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = SETTINGS_ROW_VIZ, .option = VIZ_WAVE + 1 };
+            handle_settings_event(&ev);
+            stage = 99;
+        }
+        return;
+    }
     if (strcmp(query, "fx") == 0) {
         if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 1) {
             if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
@@ -3806,7 +3874,7 @@ int main(int argc, char* argv[]) {
 
     uint8_t bands[16] = {0};
     uint8_t peaks[16] = {0};
-    int16_t pcm_samples[256] = {0};
+    static int16_t pcm_samples[FFT_POINTS * 2];
     u64 last_input = osGetTime();
     u64 lid_changed_at = 0, last_route_check = 0;
     u64 tap_at = 0;
@@ -3944,6 +4012,7 @@ int main(int argc, char* argv[]) {
                 static u64 ly_at = 0;
                 float dt = ly_at ? (float)(now_ms - ly_at) / 1000.0f : 0.0f;
                 ly_at = now_ms;
+                local_top_input();
                 lyrics_input(kDown, kHeld, touch, dt > 0.1f ? 0.1f : dt);
             }
 
@@ -4110,11 +4179,16 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        if (s_playback.is_playing) {
-            audio_get_recent_samples(pcm_samples, 128);
-            fft_process(pcm_samples, 128);
-        } else {
-            fft_process(pcm_samples, 0); // las barras caen a cero
+        // Configuración > Pantalla: arriba se ve el visualizador en vivo mientras se elige
+        bool viz_preview = s_settings_open && !s_scan_open && SETTINGS_PAGE_OF(s_settings_vm.cursor) == 2;
+        {
+            static u64 last_tick = 0;
+            u64 tick = svcGetSystemTick();
+            float viz_dt = last_tick ? (float)((double)(tick - last_tick) / SYSCLOCK_ARM11) : 0.016f;
+            last_tick = tick;
+            int rate = s_playback.is_playing ? audio_get_playing_samples(pcm_samples, FFT_POINTS) : 0;
+            if (viz_preview && !s_playback.is_playing) fft_demo((float)(osGetTime() % 3600000) / 1000.0f, viz_dt);
+            else fft_process(rate > 0 ? pcm_samples : NULL, rate, viz_dt); // sin música las barras caen a cero
         }
         fft_get_bands(bands);
         fft_get_peaks(peaks);
@@ -4167,6 +4241,8 @@ int main(int argc, char* argv[]) {
         s_settings_vm.lid_keys = g_settings.lid_keys;
         s_settings_vm.sleep_opt = s_sleep_opt;
         s_settings_vm.eq = g_settings.eq;
+        s_settings_vm.viz = g_settings.viz;
+        s_settings_vm.local_viz = g_settings.local_viz;
         s_settings_vm.norm = g_settings.norm;
         s_settings_vm.norm_db = audio_is_playing() ? fx_norm_db() : 0.0f;
         s_settings_vm.sleep_left_s = sleep_left_s();
@@ -4195,7 +4271,8 @@ int main(int argc, char* argv[]) {
             if (s_dialog_open) gfx_render_dialog_bottom(&s_dialog, touching, touch.px, touch.py);
             else gfx_render_scan_bottom(&s_scan_vm, touching, touch.px, touch.py);
         } else if (s_mode == MODE_MENU) {
-            gfx_render_menu_top(&s_playback, &s_mascot);
+            if (viz_preview) gfx_render_top(&s_playback, bands, peaks, &s_mascot);
+            else gfx_render_menu_top(&s_playback, &s_mascot);
             if (s_dialog_open) gfx_render_dialog_bottom(&s_dialog, touching, touch.px, touch.py);
             else if (s_sheet_open) gfx_render_sheet_bottom(&s_sheet, touching, touch.px, touch.py);
             else if (s_themes_open) gfx_render_themes_bottom(s_theme_cursor, touching, touch.px, touch.py);
@@ -4203,8 +4280,9 @@ int main(int argc, char* argv[]) {
             else gfx_render_menu_bottom(&s_menu, touching, touch.px, touch.py);
         } else {
             if (s_show_game) gfx_render_game_top(&s_playback, &s_game, s_mascot.energy);
+            else if (viz_preview) gfx_render_top(&s_playback, bands, peaks, &s_mascot);
             else if (s_mode == MODE_SOUNDCLOUD && s_in_playlist) gfx_render_playlist_top(&s_pl_top, &s_playback, &s_mascot);
-            else if (s_mode == MODE_LOCAL) gfx_render_coverflow_top(&s_playback, s_vis_albums, s_vis_count, s_cf_pos,
+            else if (s_mode == MODE_LOCAL && !local_shows_player()) gfx_render_coverflow_top(&s_playback, s_vis_albums, s_vis_count, s_cf_pos,
                                                                   local_playing_vis());
             else gfx_render_top(&s_playback, bands, peaks, &s_mascot);
             if (s_dialog_open) gfx_render_dialog_bottom(&s_dialog, touching, touch.px, touch.py);

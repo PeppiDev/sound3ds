@@ -97,9 +97,6 @@ static struct {
         u32 timer;
     } csnd;
 
-    // Snapshot para el visualizador FFT
-    int16_t recent_pcm[AUDIO_BUF_SAMPLES * 2];
-    LightLock pcm_lock;
 } s_audio;
 
 static char s_audio_init_error[64];
@@ -418,11 +415,6 @@ static size_t decode_block(int16_t* dst, size_t n) {
 
     s_audio.decoded_real += real;
     s_audio.starved = (real == 0);
-
-    size_t snap = n < AUDIO_BUF_SAMPLES ? n : AUDIO_BUF_SAMPLES;
-    LightLock_Lock(&s_audio.pcm_lock);
-    memcpy(s_audio.recent_pcm, dst, snap * 2 * sizeof(int16_t));
-    LightLock_Unlock(&s_audio.pcm_lock);
 
     return real;
 }
@@ -818,7 +810,6 @@ bool audio_init(void) {
     s_audio.volume = 0.85f;
     LightLock_Init(&s_audio.ring_lock);
     LightLock_Init(&s_audio.decode_lock);
-    LightLock_Init(&s_audio.pcm_lock);
 
     APT_SetAppCpuTimeLimit(30);
 
@@ -995,10 +986,6 @@ void audio_clear_buffers(void) {
     s_audio.decoded_real = 0;
     s_audio.starved = false;
 
-    LightLock_Lock(&s_audio.pcm_lock);
-    memset(s_audio.recent_pcm, 0, sizeof(s_audio.recent_pcm));
-    LightLock_Unlock(&s_audio.pcm_lock);
-
     LightLock_Unlock(&s_audio.decode_lock);
 }
 
@@ -1115,13 +1102,36 @@ int audio_get_buffer_fill_percent(void) {
     return (int)((used * 100) / AUDIO_RING_SIZE);
 }
 
-void audio_get_recent_samples(int16_t* out_samples, size_t num_samples) {
-    if (!out_samples || num_samples == 0) return;
-
-    size_t copy_samples = (num_samples < AUDIO_BUF_SAMPLES) ? num_samples : AUDIO_BUF_SAMPLES;
-    LightLock_Lock(&s_audio.pcm_lock);
-    memcpy(out_samples, s_audio.recent_pcm, copy_samples * 2 * sizeof(int16_t));
-    LightLock_Unlock(&s_audio.pcm_lock);
+int audio_get_playing_samples(int16_t* out, size_t n) {
+    // Se lee directo de lo que ya se entregó a la salida, sin tomar decode_lock: si el hilo de
+    // audio reescribe un trozo justo ahora, lo peor es un cuadro del visualizador distinto
+    memset(out, 0, n * 2 * sizeof(int16_t));
+    if (!s_audio.initialized || !s_audio.is_playing) return 0;
+    size_t got = 0;
+    if (s_audio.backend == AUDIO_BACKEND_NDSP) {
+        int cur = -1;
+        for (int i = 0; i < AUDIO_NUM_BUFFERS; i++) if (s_audio.ndsp.wbuf[i].status == NDSP_WBUF_PLAYING) cur = i;
+        if (cur < 0) return 0;
+        size_t pos = ndspChnGetSamplePos(0);
+        if (pos > AUDIO_BUF_SAMPLES) pos = AUDIO_BUF_SAMPLES;
+        got = AUDIO_BUF_SAMPLES - pos;
+        if (got > n) got = n;
+        memcpy(out, s_audio.ndsp.pcm[cur] + pos * 2, got * 2 * sizeof(int16_t));
+        int next = (cur + 1) % AUDIO_NUM_BUFFERS;   // se encolan siempre en orden
+        if (got < n && s_audio.ndsp.wbuf[next].status == NDSP_WBUF_QUEUED) {
+            size_t more = n - got < AUDIO_BUF_SAMPLES ? n - got : AUDIO_BUF_SAMPLES;
+            memcpy(out + got * 2, s_audio.ndsp.pcm[next], more * 2 * sizeof(int16_t));
+        }
+    } else {
+        if (!s_audio.csnd.running) return 0;
+        u64 at = csnd_played_samples(), end = s_audio.csnd.written;
+        for (; got < n && at < end; got++, at++) {
+            size_t i = (size_t)(at % CSND_RING_SAMPLES);
+            out[got * 2] = s_audio.csnd.left[i];
+            out[got * 2 + 1] = s_audio.csnd.right[i];
+        }
+    }
+    return s_audio.sample_rate;
 }
 
 void audio_set_pcm_rate(int rate) {

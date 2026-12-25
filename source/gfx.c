@@ -2,6 +2,8 @@
 #include "debuglog.h"
 #include "playlists.h"
 #include "audio.h"
+#include "fft.h"
+#include "settings.h"
 #include "library.h"
 #include "local.h"
 #include "i18n.h"
@@ -985,7 +987,210 @@ static void draw_artwork(float x, float y, float size, const UITheme* theme) {
     fill_circle(cx, cy, 0.5f, 4.0f, C2D_Color32(12, 14, 18, 255));
 }
 
-// Dibuja el visualizador de 16 bandas
+// --- Visualizadores ---------------------------------------------------------------
+// Cinco diseños sobre el mismo espectro. Ocupan la franja de abajo de la pantalla superior,
+// directamente sobre el fondo del tema.
+
+#define VIZ_X 20.0f
+#define VIZ_W 360.0f
+#define VIZ_BASE 220.0f
+#define VIZ_H 58.0f
+
+// Color de graves (0) a agudos (1)
+static u32 viz_color(const UITheme* th, float t) {
+    return t < 0.5f ? lerp_color(th->viz_low, th->viz_mid, t * 2.0f) : lerp_color(th->viz_mid, th->viz_high, t * 2.0f - 1.0f);
+}
+
+// Media luna que remata una barra (dir -1: hacia arriba, 1: hacia abajo)
+static void viz_cap(float x, float y, float r, float dir, float z, u32 color) {
+    static const float cs[7] = { 1, 0.866f, 0.5f, 0, -0.5f, -0.866f, -1 }, sn[7] = { 0, 0.5f, 0.866f, 1, 0.866f, 0.5f, 0 };
+    for (int i = 0; i < 6; i++)
+        C2D_DrawTriangle(x, y, color, x + cs[i] * r, y + sn[i] * r * dir, color, x + cs[i + 1] * r, y + sn[i + 1] * r * dir, color, z);
+}
+
+// Barra con las dos puntas redondas y degradado
+static void viz_capsule(float cx, float top, float bottom, float r, float z, u32 ct, u32 cb) {
+    if (bottom - top < 2 * r) top = bottom - 2 * r;
+    viz_cap(cx, top + r, r, -1, z, ct);
+    viz_cap(cx, bottom - r, r, 1, z, cb);
+    if (bottom - top > 2 * r) C2D_DrawRectangle(cx - r, top + r, z, 2 * r, bottom - top - 2 * r, ct, ct, cb, cb);
+}
+
+// Barras finas de puntas redondas, con halo, pico que flota y reflejo
+static void viz_bars(const Spectrum* sp, const UITheme* th) {
+    const float slot = VIZ_W / FFT_LEVELS, r = 3.4f, base = VIZ_BASE - 6;
+    for (int i = 0; i < FFT_LEVELS; i++) {
+        float cx = VIZ_X + (i + 0.5f) * slot, v = sp->level[i], h = 2 * r + v * (VIZ_H - 2 * r);
+        u32 c = viz_color(th, (float)i / (FFT_LEVELS - 1)), hot = lerp_color(c, th->viz_peak, 0.35f * v);
+        float top = base - h;
+        // Halo: más visible mientras más fuerte
+        u32 glow = with_alpha(c, (u8)(70 * v));
+        C2D_DrawRectangle(cx - slot, top - 3, 0.46f, slot, h, with_alpha(c, 0), glow, with_alpha(c, 0), with_alpha(c, 0));
+        C2D_DrawRectangle(cx, top - 3, 0.46f, slot, h, glow, with_alpha(c, 0), with_alpha(c, 0), with_alpha(c, 0));
+        viz_capsule(cx, top, base, r, 0.5f, hot, lerp_color(c, th->bg_top, 0.45f));
+        // Pico
+        float py = base - 2 * r - sp->peak[i] * (VIZ_H - 2 * r) - 3.5f;
+        if (sp->peak[i] > 0.02f) fill_round_rect(cx - r, py - 2, 2 * r, 2, 1, 0.52f, with_alpha(lerp_color(c, th->viz_peak, 0.6f), 230));
+        // Reflejo en el piso
+        float rh = 4 + h * 0.22f;
+        C2D_DrawRectangle(cx - r, base + 2, 0.48f, 2 * r, rh, with_alpha(c, 80), with_alpha(c, 80), with_alpha(c, 0), with_alpha(c, 0));
+    }
+}
+
+// Líneas finas simétricas desde el centro: graves al medio, agudos hacia los lados
+static void viz_mirror(const Spectrum* sp, const UITheme* th) {
+    const int half = FFT_LEVELS - 1;
+    const float slot = VIZ_W / (2 * half + 1), cy = VIZ_BASE - VIZ_H / 2 + 6, r = 1.6f;
+    for (int i = -half; i <= half; i++) {
+        int b = i < 0 ? -i : i;
+        float t = (float)b / half, cx = VIZ_X + VIZ_W / 2 + i * slot;
+        float edge = 1.0f - 0.35f * t * t;                      // se afina hacia los bordes
+        float h = r + sp->level[b] * edge * (VIZ_H / 2 + 2);
+        u32 c = viz_color(th, t), tip = lerp_color(c, th->viz_peak, 0.25f), soft = with_alpha(c, (u8)(50 * sp->level[b]));
+        C2D_DrawRectangle(cx - 2.8f, cy - h, 0.46f, 5.6f, 2 * h, with_alpha(c, 0), with_alpha(c, 0), soft, soft);
+        viz_capsule(cx, cy - h, cy, r, 0.5f, tip, c);
+        viz_capsule(cx, cy, cy + h, r, 0.5f, c, with_alpha(c, 110));
+        if (h > 2 * r) C2D_DrawRectSolid(cx - r, cy - r, 0.505f, 2 * r, 2 * r, c);
+    }
+}
+
+// Curva suave (Catmull-Rom) que pasa por todas las bandas; cae a cero en los extremos
+static float viz_curve(const float* v, float u) {
+    float p = u * (FFT_LEVELS + 1) - 1.0f;
+    int i = (int)floorf(p);
+    float f = p - (float)i, y[4];
+    for (int k = 0; k < 4; k++) {
+        int j = i - 1 + k;
+        y[k] = j < 0 || j >= FFT_LEVELS ? 0 : j > 0 && j < FFT_LEVELS - 1 ? v[j] * 0.5f + (v[j - 1] + v[j + 1]) * 0.25f : v[j];
+    }
+    float r = y[1] + 0.5f * f * (y[2] - y[0] + f * (2 * y[0] - 5 * y[1] + 4 * y[2] - y[3] + f * (3 * (y[1] - y[2]) + y[3] - y[0])));
+    return r < 0 ? 0 : r;
+}
+
+static void viz_wave(const Spectrum* sp, const UITheme* th) {
+    const int n = 90;
+    const float step = SCREEN_TOP_W / (float)n, base = SCREEN_TOP_H, floor_h = 14;
+    // De atrás hacia adelante: el eco lento, uno intermedio y la ola
+    for (int layer = 0; layer < 3; layer++) {
+        float z = 0.44f + layer * 0.02f, py = 0;
+        u32 pc = 0;
+        for (int i = 0; i <= n; i++) {
+            float u = (float)i / n, a = viz_curve(sp->slow, u), b = viz_curve(sp->level, u);
+            float v = layer == 0 ? a * 1.25f : layer == 1 ? (a + b) * 0.52f : b * 0.86f;
+            float x = i * step, y = base - floor_h - (v > 1 ? 1 : v) * (VIZ_H + 4);
+            u32 c = viz_color(th, layer == 0 ? 1.0f - u * 0.4f : u);
+            if (i > 0) {
+                u8 up = layer == 0 ? 60 : layer == 1 ? 80 : 190, dn = layer == 2 ? 40 : 10;
+                u32 a0 = with_alpha(pc, up), a1 = with_alpha(c, up), b0 = with_alpha(pc, dn), b1 = with_alpha(c, dn);
+                C2D_DrawTriangle(x - step, py, a0, x, y, a1, x, base, b1, z);
+                C2D_DrawTriangle(x - step, py, a0, x, base, b1, x - step, base, b0, z);
+                if (layer == 2) {
+                    u32 l0 = lerp_color(pc, th->viz_peak, 0.55f), l1 = lerp_color(c, th->viz_peak, 0.55f);
+                    C2D_DrawLine(x - step, py, with_alpha(pc, 70), x, y, with_alpha(c, 70), 6, 0.49f);
+                    C2D_DrawLine(x - step, py, l0, x, y, l1, 2, 0.5f);
+                }
+            }
+            py = y;
+            pc = c;
+        }
+    }
+}
+
+// Atardecer de los ochenta: sol a rayas, barras de neón y una rejilla que avanza
+static void viz_neon(const Spectrum* sp, float time, const UITheme* th) {
+    const float hz = 210, cx = SCREEN_TOP_W / 2.0f;
+    // Sol: crece con los graves
+    float R = 58 + 6 * sp->bass;
+    C2D_DrawRectangle(cx - 130, hz - 60, 0.43f, 130, 60, with_alpha(th->viz_mid, 0), with_alpha(th->viz_mid, 0), with_alpha(th->viz_mid, 0), with_alpha(th->viz_mid, 90));
+    C2D_DrawRectangle(cx, hz - 60, 0.43f, 130, 60, with_alpha(th->viz_mid, 0), with_alpha(th->viz_mid, 0), with_alpha(th->viz_mid, 90), with_alpha(th->viz_mid, 0));
+    for (float y = 1; y < R; y += 2) {
+        float k = y / R;
+        if (k < 0.8f && fmodf(y, 9.0f) < 1.0f + (0.8f - k) * 4.0f) continue;   // franjas, más anchas abajo
+        float w = sqrtf(R * R - y * y);
+        C2D_DrawRectSolid(cx - w, hz - y - 1, 0.44f, 2 * w, 2, lerp_color(th->viz_mid, th->viz_high, k));
+    }
+    // Barras: cuerpo oscuro que tapa el sol y borde encendido
+    const float slot = VIZ_W / FFT_LEVELS, w = slot - 3;
+    for (int i = 0; i < FFT_LEVELS; i++) {
+        float x = VIZ_X + i * slot + 1.5f, h = 2 + sp->level[i] * (VIZ_H - 12), top = hz - h;
+        u32 c = lerp_color(th->viz_low, lerp_color(th->viz_mid, th->accent_active, 0.4f), (float)i / (FFT_LEVELS - 1)), hi = lerp_color(c, th->viz_peak, 0.45f);
+        u32 body = lerp_color(th->bg_top, c, 0.55f), foot = lerp_color(th->bg_top, c, 0.12f);
+        C2D_DrawRectangle(x, top, 0.5f, w, h, body, body, foot, foot);
+        C2D_DrawRectangle(x - 1, top, 0.51f, 1, h, hi, hi, with_alpha(c, 60), with_alpha(c, 60));
+        C2D_DrawRectangle(x + w, top, 0.51f, 1, h, hi, hi, with_alpha(c, 60), with_alpha(c, 60));
+        C2D_DrawRectSolid(x - 1, top - 1.5f, 0.52f, w + 2, 1.5f, hi);
+        C2D_DrawRectangle(x - 2, top - 6, 0.49f, w + 4, 5, with_alpha(c, 0), with_alpha(c, 0), with_alpha(c, 90), with_alpha(c, 90));
+    }
+    // Piso: horizonte brillante y rejilla en perspectiva
+    float fh = SCREEN_TOP_H - hz;
+    C2D_DrawRectSolid(0, hz, 0.53f, SCREEN_TOP_W, fh, shade(th->bg_top, 0.6f));
+    C2D_DrawRectangle(0, hz, 0.54f, SCREEN_TOP_W, 9, with_alpha(th->viz_mid, 120), with_alpha(th->viz_mid, 120), with_alpha(th->viz_mid, 0), with_alpha(th->viz_mid, 0));
+    float phase = fmodf(time * 0.7f, 1.0f);
+    for (int i = 0; i < 6; i++) {
+        float d = (i + phase) / 6.0f, y = hz + d * d * fh;
+        C2D_DrawRectSolid(0, y, 0.55f, SCREEN_TOP_W, 1, with_alpha(th->viz_mid, (u8)(60 + 150 * d)));
+    }
+    for (int i = -12; i <= 12; i++)
+        C2D_DrawLine(cx + i * 17, hz, with_alpha(th->viz_mid, 70), cx + i * 46, SCREEN_TOP_H, with_alpha(th->viz_mid, 190), 1, 0.55f);
+    C2D_DrawRectSolid(0, hz - 0.5f, 0.56f, SCREEN_TOP_W, 1.5f, lerp_color(th->viz_mid, th->viz_peak, 0.5f));
+}
+
+// Flor de cinco pétalos: el contorno es una curva con cinco lóbulos
+#define FLOWER_PTS 30
+static void viz_flower(float cx, float cy, float r, float turn, float z, u32 in, u32 out, u32 heart) {
+    static float px[FLOWER_PTS], py[FLOWER_PTS];
+    if (px[0] == 0)
+        for (int i = 0; i < FLOWER_PTS; i++) {
+            float a = 6.2832f * i / FLOWER_PTS, k = 0.52f + 0.48f * sqrtf(fabsf(cosf(2.5f * a)));
+            px[i] = cosf(a) * k;
+            py[i] = sinf(a) * k;
+        }
+    float c = cosf(turn) * r, s = sinf(turn) * r;
+    float lx = cx + px[FLOWER_PTS - 1] * c - py[FLOWER_PTS - 1] * s, ly = cy + px[FLOWER_PTS - 1] * s + py[FLOWER_PTS - 1] * c;
+    for (int i = 0; i < FLOWER_PTS; i++) {
+        float x = cx + px[i] * c - py[i] * s, y = cy + px[i] * s + py[i] * c;
+        C2D_DrawTriangle(cx, cy, in, lx, ly, out, x, y, out, z);
+        lx = x;
+        ly = y;
+    }
+    viz_cap(cx, cy, r * 0.27f, -1, z + 0.005f, heart);
+    viz_cap(cx, cy, r * 0.27f, 1, z + 0.005f, heart);
+}
+
+// Jardín: cada banda es una flor que crece, se abre y se mece; caen pétalos con la música
+static void viz_garden(const Spectrum* sp, float time, const UITheme* th) {
+    const int n = 16;
+    const float slot = VIZ_W / n, ground = 236;
+    u32 stem = C2D_Color32(96, 160, 104, 255), stem_lo = C2D_Color32(64, 122, 82, 255), heart = C2D_Color32(255, 214, 102, 255);
+    C2D_DrawRectangle(0, ground - 14, 0.44f, SCREEN_TOP_W, SCREEN_TOP_H - ground + 14, with_alpha(th->viz_low, 0), with_alpha(th->viz_low, 0),
+                      with_alpha(th->viz_low, 120), with_alpha(th->viz_low, 120));
+    for (int i = 0; i < n; i++) {
+        float v = sp->level[i * 2] > sp->level[i * 2 + 1] ? sp->level[i * 2] : sp->level[i * 2 + 1];
+        float s = (sp->slow[i * 2] + sp->slow[i * 2 + 1]) * 0.5f;
+        float h = 14 + (0.55f * v + 0.45f * s) * 52, r = 5.5f + 5.5f * v;
+        float sway = sinf(time * 1.6f + i * 0.8f) * (1.5f + h * 0.05f);
+        float x0 = VIZ_X + (i + 0.5f) * slot, x1 = x0 + sway * 0.35f, x2 = x0 + sway, ym = ground - h * 0.5f, yt = ground - h;
+        C2D_DrawLine(x0, SCREEN_TOP_H, stem_lo, x1, ym, stem, 2.2f, 0.47f);
+        C2D_DrawLine(x1, ym, stem, x2, yt, stem, 2, 0.47f);
+        // Hojas, alternadas
+        float d = i & 1 ? 1 : -1, yl = ground - h * 0.3f;
+        C2D_DrawTriangle(x0, yl, stem_lo, x0 + d * 8, yl - 6, stem, x0 + d * 2, yl - 6.5f, stem, 0.475f);
+        u32 c = viz_color(th, (float)i / (n - 1));
+        viz_flower(x2, yt, r, sway * 0.12f + i * 0.7f, 0.5f, lerp_color(c, th->viz_peak, 0.25f), lerp_color(c, C2D_Color32(255, 255, 255, 255), 0.35f), heart);
+    }
+    // Pétalos sueltos
+    float seen = sp->bass * 3.0f > 1 ? 1 : sp->bass * 3.0f;
+    for (int i = 0; i < 9 && seen > 0.02f; i++) {
+        float k = fmodf(time * (0.10f + 0.012f * i) + i * 0.37f, 1.0f), a = time * 2.0f + i * 1.9f;
+        float x = 24 + i * 44 + sinf(time + i * 2.1f) * 14, y = 146 + k * 88, fade = k < 0.15f ? k / 0.15f : k > 0.8f ? (1 - k) / 0.2f : 1;
+        u32 c = with_alpha(viz_color(th, i / 8.0f), (u8)(190 * fade * seen));
+        float dx = cosf(a) * 3.4f, dy = sinf(a) * 2.2f;
+        C2D_DrawTriangle(x - dx, y - dy, c, x + dy, y - dx * 0.5f, c, x + dx, y + dy, c, 0.46f);
+        C2D_DrawTriangle(x - dx, y - dy, c, x + dx, y + dy, c, x - dy, y + dx * 0.5f, c, 0.46f);
+    }
+}
+
+// Dibuja el visualizador: el visor LED de los temas retro (16 bandas) o el diseño elegido
 static void draw_visualizer(float start_x, float base_y, float total_w, float max_h,
                             const uint8_t bands[16], const uint8_t peaks[16], const UITheme* theme) {
     const float gap = 5.0f;
@@ -1015,37 +1220,14 @@ static void draw_visualizer(float start_x, float base_y, float total_w, float ma
         return;
     }
 
-    // Modern Glow: panel sutil, barras redondeadas con degradado y reflejo bajo la base
-    fill_round_rect(start_x - 8, base_y - max_h - 8, total_w + 11, max_h + 18, 6, 0.45f, with_alpha(theme->panel_bg, 170));
-    C2D_DrawRectSolid(start_x - 2, base_y + 0.5f, 0.47f, total_w - 1, 1, with_alpha(theme->panel_border, 200));
-
-    for (int i = 0; i < 16; i++) {
-        float bx = start_x + i * slot;
-        float t = i / 15.0f;
-        // Color continuo de graves a agudos: low -> mid -> high
-        u32 top = t < 0.5f ? lerp_color(theme->viz_low, theme->viz_mid, t * 2.0f)
-                           : lerp_color(theme->viz_mid, theme->viz_high, (t - 0.5f) * 2.0f);
-        u32 bottom = shade(top, 0.45f);
-
-        float bar_h = (float)bands[i] / 255.0f * max_h;
-        if (bar_h < 4.0f) bar_h = 4.0f;
-        float by = base_y - bar_h;
-        float r = 3.0f;
-
-        fill_round_rect(bx, by, bar_w, 2 * r, r, 0.5f, top);
-        C2D_DrawRectangle(bx, by + r, 0.5f, bar_w, bar_h - r, top, top, bottom, bottom);
-
-        // Reflejo tenue bajo la línea base
-        float refl = bar_h * 0.18f;
-        if (refl > 8.0f) refl = 8.0f;
-        C2D_DrawRectangle(bx, base_y + 2, 0.5f, bar_w, refl, with_alpha(top, 70), with_alpha(top, 70),
-                          with_alpha(top, 0), with_alpha(top, 0));
-
-        // Pico flotante en forma de píldora
-        float py = base_y - (float)peaks[i] / 255.0f * max_h - 5.0f;
-        if (py < base_y - max_h - 4.0f) py = base_y - max_h - 4.0f;
-        fill_round_rect(bx + 1, py, bar_w - 2, 3, 1.5f, 0.55f, with_alpha(theme->viz_peak, 220));
-    }
+    int style = g_settings.viz != VIZ_THEME ? g_settings.viz : theme->viz;
+    const Spectrum* sp = fft_spectrum();
+    float t = (float)((osGetTime() - s_gfx.start_ms) % 3600000) / 1000.0f;
+    if (style == VIZ_MIRROR) viz_mirror(sp, theme);
+    else if (style == VIZ_WAVE) viz_wave(sp, theme);
+    else if (style == VIZ_NEON) viz_neon(sp, t, theme);
+    else if (style == VIZ_GARDEN) viz_garden(sp, t, theme);
+    else viz_bars(sp, theme);
 }
 
 // Fondo y barra superior (estado, batería) comunes al menú y al reproductor
@@ -2351,12 +2533,12 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
-static const float s_set_tab_x[SETTINGS_PAGES] = { 140, 196 };
-static const float s_set_tab_w[SETTINGS_PAGES] = { 52, 80 };
+static const float s_set_tab_x[SETTINGS_PAGES] = { 98, 150, 228 };
+static const float s_set_tab_w[SETTINGS_PAGES] = { 48, 74, 48 };
 #define SET_TAB_Y 7
 #define SET_TAB_H 20
 
@@ -2378,12 +2560,17 @@ static void set_option_rect(int row, int k, float* x, float* y, float* w, float*
         *h = 20;
         *x = SET_ROW_X + SET_ROW_W - 8 - (2 - k) * (SET_LANG_W + 4) + 4;
         *y = s_set_row_y[row] + 4;
-    } else if (row == SETTINGS_ROW_SLEEP || row == SETTINGS_ROW_EQ) {
+    } else if (row == SETTINGS_ROW_SLEEP || row == SETTINGS_ROW_EQ || row == SETTINGS_ROW_VIZ) {
         float bw = (SET_ROW_W - 24 - (SLEEP_OPTS - 1) * 4) / (float)SLEEP_OPTS;   // seis las dos filas
         *w = bw;
         *h = 16;
         *x = SET_ROW_X + 12 + k * (bw + 4);
         *y = s_set_row_y[row] + 19;
+    } else if (row == SETTINGS_ROW_LOCALTOP) {
+        *w = (SET_ROW_W - 24 - 6) / 2.0f;
+        *h = 16;
+        *x = SET_ROW_X + 12 + k * (*w + 6);
+        *y = s_set_row_y[row] + 20;
     } else {
         float bw = (SET_ROW_W - 24 - 3 * 6) / 4.0f;
         *w = bw;
@@ -2406,7 +2593,8 @@ int gfx_settings_option_at(int row, int x, int y) {
         return line < 0 ? 0 : (line >= SET_ACCOUNT_LINES ? SET_ACCOUNT_LINES - 1 : line);
     }
     int n = row == SETTINGS_ROW_LANG ? 2 : row == SETTINGS_ROW_LID ? 4 : row == SETTINGS_ROW_SLEEP ? SLEEP_OPTS
-          : row == SETTINGS_ROW_EQ ? FX_EQ_COUNT : 0;
+          : row == SETTINGS_ROW_EQ ? FX_EQ_COUNT : row == SETTINGS_ROW_VIZ ? VIZ_COUNT
+          : row == SETTINGS_ROW_LOCALTOP ? 2 : 0;
     for (int k = 0; k < n; k++) {
         float bx, by, bw, bh;
         set_option_rect(row, k, &bx, &by, &bw, &bh);
@@ -2435,7 +2623,7 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
     C2D_SceneBegin(s_gfx.bottomTarget);
 
     icon_gear(24, 17, 20, theme->accent, theme->bg_bottom);
-    draw_text(40, 8, 0.58f, theme->text_primary, "Configuración");
+    draw_text(40, 9, 0.50f, theme->text_primary, "Config");
     // Cerrar (también con B)
     bool close_active = touch_down && touch_x >= SETTINGS_CLOSE_X && touch_x <= SETTINGS_CLOSE_X + SETTINGS_CLOSE_W &&
                         touch_y <= 32;
@@ -2447,7 +2635,7 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
 
     // Pestañas (también con L/R)
     s_set_page = SETTINGS_PAGE_OF(st->cursor);
-    static const char* const tabs[SETTINGS_PAGES] = { "General", "Reproducción" };
+    static const char* const tabs[SETTINGS_PAGES] = { "General", "Reproducción", "Pantalla" };
     for (int i = 0; i < SETTINGS_PAGES; i++) {
         bool on = i == s_set_page;
         fill_round_rect(s_set_tab_x[i], SET_TAB_Y, s_set_tab_w[i], SET_TAB_H, 8, 0.55f,
@@ -2462,6 +2650,34 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         bool focused = st->cursor == i;
         if (focused) fill_round_rect(SET_ROW_X - 2, y - 2, SET_ROW_W + 4, h + 4, 9, 0.48f, theme->accent);
         fill_round_rect(SET_ROW_X, y, SET_ROW_W, h, 7, 0.5f, pressed == i ? theme->control_btn_bg : theme->panel_bg);
+    }
+
+    if (s_set_page == 2) {
+        float ty = s_set_row_y[SETTINGS_ROW_THEME];
+        icon_palette(SET_ROW_X + 20, ty + 14, 16, theme->panel_bg);
+        draw_text(SET_ROW_X + 34, ty + 7, 0.45f, theme->text_primary, "Tema");
+        float tw = text_width(theme->name, 0.40f);
+        draw_text(SET_ROW_X + SET_ROW_W - 26 - tw, ty + 8, 0.40f, theme->accent, theme->name);
+        icon_chevron(SET_ROW_X + SET_ROW_W - 14, ty + 14, 11, true, theme->text_muted);
+
+        // Diseño del visualizador: arriba se ve en vivo mientras se elige
+        float vy = s_set_row_y[SETTINGS_ROW_VIZ];
+        draw_text(SET_ROW_X + 12, vy + 3, 0.45f, theme->text_primary, "Visualizador");
+        static const char* const viz_lbl[VIZ_COUNT] = { "Tema", "Barras", "Espejo", "Onda", "Neón", "Jardín" };
+        const char* vh = L(theme->is_segmented ? "Este tema usa su visor LED" : st->viz == VIZ_THEME ? "El propio de cada tema"
+                                                                                             : "El mismo en todos los temas");
+        draw_text(SET_ROW_X + SET_ROW_W - 10 - text_width(vh, 0.34f), vy + 5, 0.34f, theme->text_muted, vh);
+        for (int k = 0; k < VIZ_COUNT; k++) draw_option(SETTINGS_ROW_VIZ, k, st->viz == k, viz_lbl[k], theme);
+
+        float oy = s_set_row_y[SETTINGS_ROW_LOCALTOP];
+        draw_text(SET_ROW_X + 12, oy + 3, 0.45f, theme->text_primary, "Arriba en Local");
+        const char* oh = L("También con el analógico hacia abajo");
+        draw_text(SET_ROW_X + SET_ROW_W - 10 - text_width(oh, 0.34f), oy + 5, 0.34f, theme->text_muted, oh);
+        draw_option(SETTINGS_ROW_LOCALTOP, 0, !st->local_viz, "Carátulas", theme);
+        draw_option(SETTINGS_ROW_LOCALTOP, 1, st->local_viz, "Visualizador", theme);
+        draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
+                           "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
+        return;
     }
 
     if (s_set_page == 1) {

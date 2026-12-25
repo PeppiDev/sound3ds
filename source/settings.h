@@ -23,6 +23,8 @@ typedef struct {
     LidKeys lid_keys;
     int eq;             // preajuste del ecualizador (FX_EQ_*)
     bool norm;          // todas las canciones al mismo volumen
+    int viz;            // diseño del visualizador (VizStyle)
+    bool local_viz;     // en Local, arriba: el reproductor con visualizador en vez de las carátulas
     bool bg_warned;     // no volver a mostrar el aviso de beta del segundo plano
 } Settings;
 

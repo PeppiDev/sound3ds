@@ -16,6 +16,9 @@ typedef enum {
     THEME_COUNT       = 7
 } ThemeId;
 
+// Diseños del visualizador. VIZ_THEME = el que trae cada tema
+typedef enum { VIZ_THEME = 0, VIZ_BARS, VIZ_MIRROR, VIZ_WAVE, VIZ_NEON, VIZ_GARDEN, VIZ_COUNT } VizStyle;
+
 typedef struct {
     char name[32];
     char subtitle[32];
@@ -59,6 +62,7 @@ typedef struct {
     u32 lcd_text;
     u32 lcd_text_dim;
 
+    VizStyle viz;           // diseño propio (los temas con is_segmented usan siempre su visor LED)
     bool is_segmented;     // Bloques tipo LED discretos (Winamp/Estéreo)
     bool is_lcd_box;        // Visor LCD retro fósforo verde
     bool has_metal_texture; // Textura de metal cepillado skeuomórfico

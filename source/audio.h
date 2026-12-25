@@ -92,9 +92,9 @@ void audio_clear_buffers(void);
 // Obtiene el porcentaje de llenado del ring buffer (0 - 100)
 int audio_get_buffer_fill_percent(void);
 
-// Obtiene las ultimas muestras PCM decodificadas para el visualizador FFT
-// out_samples debe tener espacio para num_samples * 2 (estéreo)
-void audio_get_recent_samples(int16_t* out_samples, size_t num_samples);
+// Las próximas num_samples muestras (estéreo) desde la que se oye ahora, para el visualizador.
+// Devuelve la frecuencia, o 0 si no hay nada sonando.
+int audio_get_playing_samples(int16_t* out_samples, size_t num_samples);
 
 // Con la tapa cerrada: si el sistema durmió el DSP, lo vuelve a despertar
 void audio_keep_dsp_awake(void);

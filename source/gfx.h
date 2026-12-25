@@ -251,19 +251,23 @@ typedef struct {
 } DialogViewModel;
 
 // Pantalla de configuración (abajo)
-// Dos páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
+// Tres páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
 // cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir,
-// ecualizador, volumen normalizado y modo segundo plano (beta).
-#define SETTINGS_ROWS 10
-#define SETTINGS_PAGES 2
+// ecualizador, volumen normalizado y modo segundo plano (beta). Pantalla: tema, diseño
+// del visualizador y qué se ve arriba en Local.
+#define SETTINGS_ROWS 13
+#define SETTINGS_PAGES 3
 #define SETTINGS_ROW_SLEEP 5
 #define SETTINGS_ROW_EQ 6
 #define SETTINGS_ROW_NORM 7
 #define SETTINGS_ROW_BG 8
 #define SETTINGS_ROW_BGMUSIC 9
-#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
-#define SETTINGS_PAGE_FIRST(page) ((page) == 1 ? SETTINGS_ROW_SLEEP : 0)
-#define SETTINGS_PAGE_LAST(page) ((page) == 1 ? SETTINGS_ROWS - 1 : SETTINGS_ROW_SLEEP - 1)
+#define SETTINGS_ROW_THEME 10
+#define SETTINGS_ROW_VIZ 11
+#define SETTINGS_ROW_LOCALTOP 12
+#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_THEME ? 2 : (row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
+#define SETTINGS_PAGE_FIRST(page) ((page) == 2 ? SETTINGS_ROW_THEME : (page) == 1 ? SETTINGS_ROW_SLEEP : 0)
+#define SETTINGS_PAGE_LAST(page) ((page) == 2 ? SETTINGS_ROWS - 1 : (page) == 1 ? SETTINGS_ROW_THEME - 1 : SETTINGS_ROW_SLEEP - 1)
 // Temporizador para dormir: opciones en pantalla
 #define SLEEP_OPTS 6      // no, 15, 30, 60, 90 min, al terminar la canción
 #define SLEEP_OPT_END 5
@@ -305,6 +309,8 @@ typedef struct {
     int lid_keys;        // L/R con la tapa cerrada (LidKeys)
     int sleep_opt;       // temporizador para dormir (0 = no ... SLEEP_OPT_END)
     int sleep_left_s;    // segundos que le quedan (si corre por tiempo)
+    int viz;             // diseño del visualizador (VizStyle)
+    bool local_viz;      // Local: visualizador arriba en vez de carátulas
     int eq;              // ecualizador (FX_EQ_*)
     bool norm;           // volumen normalizado
     float norm_db;       // lo que ajusta ahora a la canción que suena

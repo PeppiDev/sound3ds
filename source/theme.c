@@ -6,7 +6,7 @@
 static const UITheme s_themes[THEME_COUNT] = {
     // Minimalista oscuro con neón
     [THEME_MODERN_GLOW] = {
-        .name = "Modern Glow", .subtitle = "Dark Cyber Minimalist",
+        .name = "Modern Glow", .subtitle = "Dark Cyber Minimalist", .viz = VIZ_BARS,
         .bg_top = RGB(13, 15, 24), .bg_bottom = RGB(18, 20, 32),
         .panel_bg = RGB(25, 28, 45), .panel_border = RGB(50, 58, 88), .header_bg = RGB(20, 23, 38),
         .text_primary = RGB(245, 247, 250), .text_secondary = RGB(160, 168, 190), .text_muted = RGB(95, 105, 130),
@@ -32,7 +32,7 @@ static const UITheme s_themes[THEME_COUNT] = {
     },
     // Negro puro (bonito y sin brillo en la pantalla de noche)
     [THEME_MIDNIGHT] = {
-        .name = "Midnight", .subtitle = "Pure Black",
+        .name = "Midnight", .subtitle = "Pure Black", .viz = VIZ_MIRROR,
         .bg_top = RGB(0, 0, 0), .bg_bottom = RGB(0, 0, 0),
         .panel_bg = RGB(16, 17, 22), .panel_border = RGB(40, 42, 54), .header_bg = RGB(10, 10, 13),
         .text_primary = RGB(236, 238, 244), .text_secondary = RGB(150, 155, 170), .text_muted = RGB(88, 92, 108),
@@ -44,7 +44,7 @@ static const UITheme s_themes[THEME_COUNT] = {
     },
     // Rosa claro
     [THEME_SAKURA] = {
-        .name = "Sakura", .subtitle = "Soft Cherry Blossom",
+        .name = "Sakura", .subtitle = "Soft Cherry Blossom", .viz = VIZ_GARDEN,
         .bg_top = RGB(255, 238, 244), .bg_bottom = RGB(253, 230, 238),
         .panel_bg = RGB(255, 249, 251), .panel_border = RGB(240, 190, 208), .header_bg = RGB(249, 215, 228),
         .text_primary = RGB(82, 30, 52), .text_secondary = RGB(140, 80, 105), .text_muted = RGB(186, 135, 156),
@@ -56,7 +56,7 @@ static const UITheme s_themes[THEME_COUNT] = {
     },
     // Azul profundo y turquesa
     [THEME_OCEAN] = {
-        .name = "Ocean", .subtitle = "Deep Blue & Teal",
+        .name = "Ocean", .subtitle = "Deep Blue & Teal", .viz = VIZ_WAVE,
         .bg_top = RGB(6, 26, 40), .bg_bottom = RGB(8, 32, 48),
         .panel_bg = RGB(12, 45, 66), .panel_border = RGB(30, 85, 115), .header_bg = RGB(8, 36, 54),
         .text_primary = RGB(230, 248, 255), .text_secondary = RGB(140, 190, 210), .text_muted = RGB(80, 125, 150),
@@ -68,7 +68,7 @@ static const UITheme s_themes[THEME_COUNT] = {
     },
     // Ochentas: morado, rosa y cian, con líneas de escaneo
     [THEME_SYNTHWAVE] = {
-        .name = "Synthwave", .subtitle = "80s Neon Sunset",
+        .name = "Synthwave", .subtitle = "80s Neon Sunset", .viz = VIZ_NEON,
         .bg_top = RGB(26, 10, 46), .bg_bottom = RGB(30, 12, 52),
         .panel_bg = RGB(45, 18, 75), .panel_border = RGB(110, 40, 140), .header_bg = RGB(36, 14, 60),
         .text_primary = RGB(255, 240, 250), .text_secondary = RGB(230, 150, 220), .text_muted = RGB(150, 90, 160),
