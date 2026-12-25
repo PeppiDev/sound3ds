@@ -3,6 +3,7 @@
 
 #include "audio.h"
 #include "aacdec.h"
+#include "chart.h"
 #include "debuglog.h"
 #include <3ds/services/csnd.h>
 #include <string.h>
@@ -74,6 +75,19 @@ static struct {
     HAACDecoder aacd;
     uint8_t aac_in[4096];   // trama ADTS completa copiada del ring buffer
     int16_t aac_out[2048 * 2];
+
+    // Audio por adelantado (juego de ritmo). Todo bajo decode_lock
+    struct {
+        int16_t* pcm;       // anillo estéreo
+        size_t cap, head, count;
+        bool armed;         // las canciones que empiecen lo usan
+        bool on;            // la actual lo usa
+        bool feeding;       // sigue llenándose (false = solo se vacía lo que queda)
+        bool ready, go;
+        int level;
+        u64 last_data;      // última vez que llegó algo, para las canciones más cortas
+        volatile u32 epoch;
+    } ahead;
 
     // Backend NDSP: cola de wavebufs estéreo intercalados
     struct {
@@ -323,6 +337,7 @@ static int next_pcm_frame(int16_t* frame_stereo) {
 static void run_fx(int16_t* pcm, size_t n) {
     if (n == 0) return;
     u64 t0 = svcGetSystemTick();
+    if (s_audio.ahead.on && s_audio.ahead.feeding) chart_feed(pcm, n, s_audio.sample_rate);   // antes del ecualizador
     fx_process(pcm, n, s_audio.sample_rate);
     double lasts = (double)n * SYSCLOCK_ARM11 / s_audio.sample_rate;
     s_audio.fx_load = s_audio.fx_load * 0.9f + (float)((double)(svcGetSystemTick() - t0) / lasts) * 0.1f;
@@ -417,6 +432,58 @@ static size_t decode_block(int16_t* dst, size_t n) {
     s_audio.starved = (real == 0);
 
     return real;
+}
+
+#define AHEAD_CHUNK 1024
+
+// Decodifica un trozo más hacia el anillo adelantado. true si avanzó
+static bool ahead_fill(void) {
+    if (!s_audio.ahead.on || !s_audio.ahead.feeding) return false;
+    size_t want = (size_t)s_audio.sample_rate * AUDIO_AHEAD_MS / 1000;
+    if (want > s_audio.ahead.cap - AHEAD_CHUNK) want = s_audio.ahead.cap - AHEAD_CHUNK;
+    if (s_audio.ahead.count >= want) {
+        s_audio.ahead.ready = true;
+        return false;
+    }
+    static int16_t tmp[AHEAD_CHUNK * 2];
+    size_t got = decode_block(tmp, AHEAD_CHUNK);
+    u64 now = osGetTime();
+    if (got == 0) {
+        // Canción más corta que el adelanto, o terminó de llegar: tocar lo que hay
+        if (s_audio.ahead.count > 0 && now - s_audio.ahead.last_data > 4000) s_audio.ahead.ready = true;
+        return false;
+    }
+    s_audio.ahead.last_data = now;
+    size_t at = (s_audio.ahead.head + s_audio.ahead.count) % s_audio.ahead.cap;
+    size_t first = s_audio.ahead.cap - at;
+    if (first > got) first = got;
+    memcpy(s_audio.ahead.pcm + at * 2, tmp, first * 4);
+    memcpy(s_audio.ahead.pcm, tmp + first * 2, (got - first) * 4);
+    s_audio.ahead.count += got;
+    return true;
+}
+
+// Bloque para la salida: del anillo adelantado si se usa, o recién decodificado
+static void output_block(int16_t* dst, size_t n) {
+    if (!s_audio.ahead.on) {
+        decode_block(dst, n);
+        return;
+    }
+    size_t take = s_audio.ahead.count < n ? s_audio.ahead.count : n;
+    size_t first = s_audio.ahead.cap - s_audio.ahead.head;
+    if (first > take) first = take;
+    memcpy(dst, s_audio.ahead.pcm + s_audio.ahead.head * 2, first * 4);
+    memcpy(dst + first * 2, s_audio.ahead.pcm, (take - first) * 4);
+    s_audio.ahead.head = (s_audio.ahead.head + take) % s_audio.ahead.cap;
+    s_audio.ahead.count -= take;
+    if (take == n) return;
+    if (!s_audio.ahead.feeding) {
+        // Se desactivó y ya no queda nada guardado: seguir decodificando directo
+        s_audio.ahead.on = false;
+        decode_block(dst + take * 2, n - take);
+    } else {
+        memset(dst + take * 2, 0, (n - take) * 4);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -560,7 +627,7 @@ static bool ndsp_service(void) {
         ndspWaveBuf* wb = &s_audio.ndsp.wbuf[i];
         if (wb->status != NDSP_WBUF_FREE && wb->status != NDSP_WBUF_DONE) continue;
 
-        decode_block(s_audio.ndsp.pcm[i], AUDIO_BUF_SAMPLES);
+        output_block(s_audio.ndsp.pcm[i], AUDIO_BUF_SAMPLES);
         DSP_FlushDataCache(s_audio.ndsp.pcm[i], AUDIO_BUF_SAMPLES * 2 * sizeof(int16_t));
         ndspChnWaveBufAdd(0, wb);
         queued = true;
@@ -677,7 +744,7 @@ static void csnd_fill_until(u64 target) {
         if (chunk > CSND_RING_SAMPLES - idx) chunk = CSND_RING_SAMPLES - idx;
 
         int16_t* st = s_audio.csnd.stereo_tmp;
-        decode_block(st, chunk);
+        output_block(st, chunk);
         for (size_t i = 0; i < chunk; i++) {
             s_audio.csnd.left[idx + i] = st[i * 2];
             s_audio.csnd.right[idx + i] = st[i * 2 + 1];
@@ -791,13 +858,19 @@ static void audio_worker_func(void* arg) {
         }
 
         LightLock_Lock(&s_audio.decode_lock);
-        bool did_work = false;
+        bool did_work = false, filled = false;
         if (s_audio.is_playing && !s_audio.thread_exit) {
-            did_work = (s_audio.backend == AUDIO_BACKEND_NDSP) ? ndsp_service() : csnd_service();
+            // Con adelanto, no suena nada hasta juntarlo y que el juego dé la partida
+            if (!s_audio.ahead.on || !s_audio.ahead.feeding || (s_audio.ahead.ready && s_audio.ahead.go))
+                did_work = (s_audio.backend == AUDIO_BACKEND_NDSP) ? ndsp_service() : csnd_service();
+            filled = ahead_fill();
         }
         LightLock_Unlock(&s_audio.decode_lock);
 
-        if (!did_work) svcSleepThread(4 * 1000 * 1000LL);
+        // Al llenar el adelanto se cede el paso entre trozos: este hilo tiene más prioridad
+        // que el de la pantalla y la congelaría
+        if (filled) svcSleepThread(3 * 1000 * 1000LL);
+        else if (!did_work) svcSleepThread(4 * 1000 * 1000LL);
     }
 }
 
@@ -875,6 +948,9 @@ void audio_exit(void) {
 
     ndsp_backend_exit();
     csnd_backend_exit();
+    free(s_audio.ahead.pcm);
+    s_audio.ahead.pcm = NULL;
+    s_audio.ahead.on = s_audio.ahead.armed = false;
     if (s_audio.aacd) {
         AACFreeDecoder(s_audio.aacd);
         s_audio.aacd = NULL;
@@ -985,8 +1061,45 @@ void audio_clear_buffers(void) {
     s_audio.remainder_offset = 0;
     s_audio.decoded_real = 0;
     s_audio.starved = false;
+    s_audio.ahead.on = s_audio.ahead.feeding = s_audio.ahead.armed;
+    s_audio.ahead.head = s_audio.ahead.count = 0;
+    s_audio.ahead.ready = s_audio.ahead.go = false;
+    s_audio.ahead.epoch++;
+    if (s_audio.ahead.on) chart_reset((ChartLevel)s_audio.ahead.level);
 
     LightLock_Unlock(&s_audio.decode_lock);
+}
+
+bool audio_set_ahead(bool on, int chart_level) {
+    if (!s_audio.initialized) return false;
+    bool ok = true;
+    LightLock_Lock(&s_audio.decode_lock);
+    if (on && !s_audio.ahead.pcm) {
+        s_audio.ahead.cap = 48000 * AUDIO_AHEAD_MS / 1000 + AHEAD_CHUNK;
+        s_audio.ahead.pcm = (int16_t*)malloc(s_audio.ahead.cap * 4);
+        ok = s_audio.ahead.pcm != NULL;
+    }
+    s_audio.ahead.level = chart_level;
+    s_audio.ahead.armed = on && ok;
+    if (!on) s_audio.ahead.feeding = false;
+    LightLock_Unlock(&s_audio.decode_lock);
+    return ok;
+}
+
+bool audio_ahead_active(void) {
+    return s_audio.ahead.on && s_audio.ahead.feeding;
+}
+
+bool audio_ahead_ready(void) {
+    return s_audio.ahead.ready;
+}
+
+void audio_ahead_release(void) {
+    s_audio.ahead.go = true;
+}
+
+uint32_t audio_ahead_epoch(void) {
+    return s_audio.ahead.epoch;
 }
 
 bool audio_is_initialized(void) {
@@ -1013,6 +1126,7 @@ uint32_t audio_get_position_ms(void) {
     if (!s_audio.initialized) return 0;
     LightLock_Lock(&s_audio.decode_lock);
     size_t buffered = (s_audio.backend == AUDIO_BACKEND_NDSP) ? ndsp_buffered_samples() : csnd_buffered_samples();
+    if (s_audio.ahead.on) buffered += s_audio.ahead.count;
     u64 real = s_audio.decoded_real;
     u64 played = real > buffered ? real - buffered : 0;
     // Ya suena la pista encadenada: la posición vuelve a cero
@@ -1091,7 +1205,7 @@ bool audio_is_starved(void) {
     // Con datos todavía en el ring no terminó: el bloque sin datos fue de antes de que
     // llegaran (p. ej. un archivo corto que el lector entregó entero de golpe). Los restos
     // de menos de una trama no se pueden decodificar y no cuentan.
-    return s_audio.starved && s_audio.ring_used < 4096;
+    return s_audio.starved && s_audio.ring_used < 4096 && !(s_audio.ahead.on && s_audio.ahead.count > 0);
 }
 
 int audio_get_buffer_fill_percent(void) {

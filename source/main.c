@@ -57,6 +57,9 @@ static bool s_lid_closed = false;
 // Minijuego en la pantalla superior del reproductor: solo avanza mientras se ve
 static GameState s_game;
 static bool s_show_game = false;
+static RhythmState s_rhythm;
+static bool s_rhythm_on = false;      // el juego de ritmo está a la vista (audio adelantado activo)
+static u32 s_rhythm_epoch = 0;
 static bool s_lyrics_open = false;       // Local: la letra en vez de la lista
 static LyricsViewModel s_lyrics_vm;
 // Con la consola cerrada, dos toques del mismo gatillo dentro de este tiempo cambian de
@@ -1029,6 +1032,10 @@ static void play_step(int step, bool at_end) {
 // aleatorio y repetir) y, si es del mismo formato, se encadena sin vaciar el audio.
 static void gapless_answer(void) {
     if (!local_wants_next()) return;
+    if (audio_ahead_active()) {      // juego de ritmo: cada canción se juega por separado
+        local_decline_next();
+        return;
+    }
     if (s_gapless_pos >= 0) return; // el anterior encadenado aún no se oye: esperar
     if (s_sleep_opt == SLEEP_OPT_END) {
         // Dormir al terminar la canción: no encadenar, para poder pausar en el corte
@@ -1668,6 +1675,119 @@ static void handle_themes_event(const UIEvent* ev) {
     s_theme_cursor = c;
 }
 
+// ---------------------------------------------------------------------------
+// Juego de ritmo: la canción se toca con 2,5 s de adelanto guardado, para conocer las notas
+// antes de que suenen. Por eso cada partida empieza la canción desde el principio.
+// ---------------------------------------------------------------------------
+
+#ifdef SOUND3DS_AUTOTEST
+static bool s_rhythm_bot = false;
+#endif
+
+static bool rhythm_live(void) {
+    return s_rhythm_on && (s_rhythm.phase == RH_COUNT || s_rhythm.phase == RH_PLAY);
+}
+
+// La dificultad nueva vale desde la próxima partida
+static void rhythm_set_level(int level) {
+    g_settings.rh_level = level;
+    settings_save();
+    if (s_rhythm_on) audio_set_ahead(true, level);
+    if (!rhythm_live()) s_rhythm.level = (ChartLevel)level;
+}
+
+// La canción actual, desde el principio
+static void rhythm_restart(void) {
+    if (s_playing_src == SRC_NONE || s_radio_k >= 0) return;
+    u32 before = audio_ahead_epoch();
+    s_playback.is_playing = true;     // seek_to retoma la música solo si sonaba
+    seek_to(0.0f);
+    if (audio_ahead_epoch() == before) {
+        // Aún no se podía adelantar (recién conectando): pedirla de nuevo
+        int cur = list_current(s_playing_src);
+        if (cur >= 0) play_at(s_playing_src, cur);
+        else s_playback.is_playing = audio_is_playing();
+    }
+}
+
+static void rhythm_next(void) {
+    rhythm_set_phase(&s_rhythm, RH_OFFER);   // si no hay siguiente, queda el cartel
+    play_step(1, true);
+}
+
+// Botones del juego. Devuelve los que quedan para el resto de la interfaz
+static u32 rhythm_keys(u32 kDown) {
+    if (!s_rhythm_on) return kDown;
+    if (rhythm_live()) {
+        if (s_playback.is_playing) {
+            if (kDown & KEY_START) toggle_play_pause();
+        } else {
+            if (kDown & (KEY_START | KEY_A)) toggle_play_pause();
+            else if (kDown & KEY_X) rhythm_restart();
+            else if (kDown & KEY_B) s_show_game = false;
+        }
+        return kDown & KEY_TOUCH;
+    }
+    if (kDown & KEY_Y) rhythm_set_level((g_settings.rh_level + 1) % CHART_LEVELS);
+    if ((kDown & KEY_X) && s_rhythm.phase != RH_IDLE) rhythm_restart();
+    if ((kDown & KEY_A) && s_rhythm.phase == RH_RESULT) {
+        rhythm_next();
+        kDown &= ~KEY_A;
+    }
+    return kDown & ~(KEY_X | KEY_Y);
+}
+
+// Un cuadro. overlay: hay un menú encima (Configuración, un aviso...)
+static void rhythm_tick(bool visible, bool overlay, float dt, u32 kDown, u32 kHeld) {
+    if (visible != s_rhythm_on) {
+        s_rhythm_on = visible;
+        s_rhythm_epoch = audio_ahead_epoch();
+        if (visible && !audio_set_ahead(true, g_settings.rh_level)) {
+            s_rhythm_on = s_show_game = false;
+            set_status("No hay memoria para el juego de ritmo");
+            return;
+        }
+        if (!visible) audio_set_ahead(false, g_settings.rh_level);
+        s_rhythm.level = (ChartLevel)g_settings.rh_level;
+        rhythm_set_phase(&s_rhythm, RH_OFFER);
+        if (!visible) return;
+    }
+    if (!visible) return;
+
+    if (audio_ahead_epoch() != s_rhythm_epoch) {
+        // Empezó una canción (o se adelantó la barra): partida nueva
+        s_rhythm_epoch = audio_ahead_epoch();
+        if (s_playing_src != SRC_NONE && s_radio_k < 0) {
+            rhythm_begin(&s_rhythm, (ChartLevel)g_settings.rh_level, s_playback.title, s_playback.artist);
+            s_rhythm.practice = s_seek_base_ms > 0;
+        }
+    }
+    s_rhythm.radio = s_radio_k >= 0;
+    if (s_playing_src == SRC_NONE || s_radio_k >= 0) {
+        rhythm_set_phase(&s_rhythm, RH_IDLE);
+        if (audio_ahead_active() && audio_ahead_ready()) audio_ahead_release();   // la radio suena igual
+    } else if (s_rhythm.phase == RH_IDLE || (rhythm_live() && s_playback.stream_error)) {
+        rhythm_set_phase(&s_rhythm, RH_OFFER);
+    }
+
+#ifdef SOUND3DS_AUTOTEST
+    // Jugador de prueba: toca cada nota a tiempo, con algún error de vez en cuando
+    if (s_rhythm_bot && s_rhythm.phase == RH_PLAY) {
+        static const u32 k[CHART_LANES] = { KEY_DLEFT, KEY_DUP, KEY_X, KEY_A };
+        for (int i = 0; i < RHYTHM_MAX_NOTES; i++) {
+            const RhythmNote* n = &s_rhythm.notes[i];
+            int h = ((int)n->t / 7) % 23;
+            if (n->used && !n->judge && h != 0 && s_rhythm.clock - s_rhythm.cal >= n->t + (h < 4 ? 60 : -8)) kDown |= k[n->lane];
+        }
+        kHeld |= kDown;
+    }
+#endif
+    if (rhythm_live() && overlay && s_playback.is_playing) toggle_play_pause();
+    if (rhythm_update(&s_rhythm, dt, audio_get_position_ms(), s_playback.is_playing, audio_ahead_ready(), kDown, kHeld))
+        audio_ahead_release();
+    if (s_rhythm.phase == RH_RESULT && s_rhythm.phase_t > 15.0f && !overlay) rhythm_next();
+}
+
 static void handle_settings_event(const UIEvent* ev) {
     SettingsViewModel* vm = &s_settings_vm;
     switch (ev->type) {
@@ -1721,6 +1841,12 @@ static void handle_settings_event(const UIEvent* ev) {
                 g_settings.viz = ev->option > 0 ? ev->option - 1
                                : (g_settings.viz + (ev->option < 0 ? VIZ_COUNT - 1 : 1)) % VIZ_COUNT;
                 settings_save();
+            } else if (row == SETTINGS_ROW_GAME) {
+                g_settings.game = ev->option > 0 ? ev->option - 1 : (g_settings.game + 1) % GAME_COUNT;
+                settings_save();
+            } else if (row == SETTINGS_ROW_RHLEVEL) {
+                rhythm_set_level(ev->option > 0 ? ev->option - 1
+                                 : (g_settings.rh_level + (ev->option < 0 ? CHART_LEVELS - 1 : 1)) % CHART_LEVELS);
             } else if (row == SETTINGS_ROW_LOCALTOP) {
                 g_settings.local_viz = ev->option > 0 ? ev->option == 2 : !g_settings.local_viz;
                 settings_save();
@@ -2550,7 +2676,10 @@ static void handle_event(const UIEvent* ev) {
             break;
         case UI_ACTION_TOGGLE_GAME:
             s_show_game = !s_show_game;
-            if (s_show_game) game_resume(&s_game);
+            if (s_show_game && g_settings.game == GAME_RHYTHM) {
+                rhythm_tick(true, false, 0, 0, 0);
+                rhythm_restart();
+            } else if (s_show_game) game_resume(&s_game);
             break;
         case UI_ACTION_BACK:       s_mode = MODE_MENU; break;
         case UI_ACTION_ALBUM_PREV: local_change_album(-1); break;
@@ -3074,6 +3203,68 @@ static void autotest_step(void) {
     }
     // "sleep": temporizador para dormir. Por tiempo (acortado a 8 s, se oye el fundido) y
     // al terminar la canción (la siguiente queda en pausa)
+    // "rhythm|dificultad|tema": juega solo la primera canción, desde el botón del mando
+    if (strcmp(query, "rhythm") == 0) {
+        static u64 log_at = 0;
+        if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 0) {
+            if (s_dialog_open && s_dialog_kind == DLG_PENDING_DOWNLOADS) s_dialog_open = false;
+            enter_mode(MODE_LOCAL);
+            int al = library_album_of_track(0);
+            for (int i = 0; i < s_vis_count; i++) if (s_vis_albums[i] == al) s_cf_index = i;
+            s_cf_pos = (float)s_cf_index;
+            local_fill_album_view();
+            theme_set((ThemeId)dl);
+            g_settings.game = GAME_RHYTHM;
+            g_settings.rh_level = pick;
+            s_rhythm_bot = true;
+            play_track(SRC_LOCAL, 0);
+            t_stage = now;
+            stage = 2;
+        } else if (stage == 2 && now - t_stage > 2500) {
+            UIEvent ev = { .type = UI_ACTION_TOGGLE_GAME };
+            handle_event(&ev);
+            t_stage = now;
+            stage = 3;
+        } else if (stage >= 3 && now - log_at > 1000) {
+            log_at = now;
+            int seen = 0;
+            float far = 0;
+            for (int i = 0; i < RHYTHM_MAX_NOTES; i++)
+                if (s_rhythm.notes[i].used && !s_rhythm.notes[i].judge) {
+                    seen++;
+                    if (s_rhythm.notes[i].t > far) far = s_rhythm.notes[i].t;
+                }
+            dlog("autotest rhythm: fase=%d reloj=%d pos=%lu listo=%d notas=%d hasta=%d p/b/f=%d/%d/%d puntos=%d err=%d carga=%d bpm=%d",
+                 (int)s_rhythm.phase, (int)s_rhythm.clock, (unsigned long)audio_get_position_ms(), (int)audio_ahead_ready(), seen,
+                 (int)far, s_rhythm.perfect, s_rhythm.good, s_rhythm.miss, s_rhythm.score,
+                 s_rhythm.err_n ? (int)(s_rhythm.err_sum / s_rhythm.err_n) : 0, audio_get_decode_load_percent(), chart_bpm_x1000());
+            static bool ended = false;
+            ended = ended || s_rhythm.phase == RH_RESULT;
+            if (stage < 7 && ended && s_rhythm.phase == RH_PLAY && s_rhythm.clock > 5000) {   // salir a mitad, y volver
+                s_show_game = false;
+                dlog("autotest rhythm: salir");
+                t_stage = now;
+                stage = 7;
+            } else if (stage == 7 && now - t_stage > 5000) {
+                UIEvent ev = { .type = UI_ACTION_TOGGLE_GAME };
+                handle_event(&ev);
+                stage = 8;
+            } else if (stage == 3 && s_rhythm.phase == RH_PLAY && now - t_stage > 22000) {   // pausa por un menú, y seguir
+                s_settings_open = true;
+                s_settings_vm.cursor = SETTINGS_ROW_GAME;
+                t_stage = now;
+                stage = 4;
+            } else if (stage == 4 && now - t_stage > 5000) {
+                s_settings_open = false;
+                t_stage = now;
+                stage = 5;
+            } else if (stage == 5 && now - t_stage > 4000) {
+                toggle_play_pause();
+                stage = 6;
+            }
+        }
+        return;
+    }
     // "viz|tema|captura": reproduce, y recorre los diseños (o los temas con su propio diseño)
     if (strcmp(query, "viz") == 0) {
         if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 0) {
@@ -3805,6 +3996,7 @@ int main(int argc, char* argv[]) {
     build_path_index();
     srand((unsigned)osGetTime());
     game_init(&s_game);
+    rhythm_init(&s_rhythm);
 
     // Volumen de la app al máximo: el nivel lo fija el deslizador físico de la consola
     s_playback.volume = 1.0f;
@@ -3895,6 +4087,7 @@ int main(int argc, char* argv[]) {
         hidScanInput();
         u32 kDown = hidKeysDown();
         u32 kHeld = hidKeysHeld();
+        const u32 pressed = kDown;
         touchPosition touch;
         hidTouchRead(&touch);
 
@@ -3988,6 +4181,8 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else {
+            bool overlay = s_dialog_open || s_sheet_open || s_scan_open || s_themes_open || s_settings_open;
+            if (!overlay) kDown = rhythm_keys(kDown);
             if ((kDown & KEY_START) && !bg_op_busy()) break;
             if (kDown || (kHeld & KEY_TOUCH)) last_input = osGetTime();
 
@@ -4145,7 +4340,10 @@ int main(int argc, char* argv[]) {
         s_playback.elapsed_ms = pos_ms;
 
         // Fin de la pista: la fuente terminó y el decodificador ya no tiene datos
-        if (s_playback.is_playing && !source_streaming() && audio_is_starved() && s_radio_k >= 0) {
+        if (s_rhythm_on && s_playback.is_playing && !source_streaming() && audio_is_starved() && s_radio_k < 0 &&
+            (s_rhythm.phase == RH_RESULT || (s_rhythm.phase == RH_PLAY && pos_ms >= 1000))) {
+            rhythm_finish(&s_rhythm);   // el resultado queda a la vista; de ahí se pasa a la siguiente
+        } else if (s_playback.is_playing && !source_streaming() && audio_is_starved() && s_radio_k >= 0) {
             // La radio no volvió tras varios intentos: detenerse (no pasar a la siguiente)
             audio_pause();
             s_playback.is_playing = false;
@@ -4198,7 +4396,12 @@ int main(int argc, char* argv[]) {
         s_playback.is_buffering = network_is_streaming() && (s_playback.buffer_percent < 20);
 
         // Minijuego: solo se actualiza si se está viendo (reproductor, consola abierta)
-        bool game_visible = s_show_game && s_mode != MODE_MENU && !s_lid_closed;
+        {
+            bool overlay = s_dialog_open || s_sheet_open || s_scan_open || s_themes_open || s_settings_open;
+            bool vis = s_show_game && g_settings.game == GAME_RHYTHM && s_mode != MODE_MENU && !s_lid_closed;
+            rhythm_tick(vis, overlay, (float)(now_ms - last_game_ms) / 1000.0f, overlay ? 0 : pressed, overlay ? 0 : kHeld);
+        }
+        bool game_visible = s_show_game && g_settings.game == GAME_CUBE && s_mode != MODE_MENU && !s_lid_closed;
         if (game_visible) {
             circlePosition cp;
             hidCircleRead(&cp);
@@ -4240,6 +4443,10 @@ int main(int argc, char* argv[]) {
         s_settings_vm.led_rgb = g_settings.led_rgb;
         s_settings_vm.lid_keys = g_settings.lid_keys;
         s_settings_vm.sleep_opt = s_sleep_opt;
+        s_settings_vm.game = g_settings.game;
+        s_settings_vm.rh_level = g_settings.rh_level;
+        s_settings_vm.rh_records = rhythm_record_count();
+        s_settings_vm.cube_best = s_game.best;
         s_settings_vm.eq = g_settings.eq;
         s_settings_vm.viz = g_settings.viz;
         s_settings_vm.local_viz = g_settings.local_viz;
@@ -4279,7 +4486,8 @@ int main(int argc, char* argv[]) {
             else if (s_settings_open) gfx_render_settings_bottom(&s_settings_vm, touching, touch.px, touch.py);
             else gfx_render_menu_bottom(&s_menu, touching, touch.px, touch.py);
         } else {
-            if (s_show_game) gfx_render_game_top(&s_playback, &s_game, s_mascot.energy);
+            if (s_show_game && g_settings.game == GAME_RHYTHM) gfx_render_rhythm_top(&s_playback, &s_rhythm, &s_mascot);
+            else if (s_show_game) gfx_render_game_top(&s_playback, &s_game, s_mascot.energy);
             else if (viz_preview) gfx_render_top(&s_playback, bands, peaks, &s_mascot);
             else if (s_mode == MODE_SOUNDCLOUD && s_in_playlist) gfx_render_playlist_top(&s_pl_top, &s_playback, &s_mascot);
             else if (s_mode == MODE_LOCAL && !local_shows_player()) gfx_render_coverflow_top(&s_playback, s_vis_albums, s_vis_count, s_cf_pos,

@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include "theme.h"
 #include "game.h"
+#include "rhythm.h"
 #include "lyrics.h"
 
 #define SCREEN_TOP_W    400
@@ -251,12 +252,13 @@ typedef struct {
 } DialogViewModel;
 
 // Pantalla de configuración (abajo)
-// Tres páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
+// Cuatro páginas (pestañas de la cabecera, o L/R). General: idioma, LED, L/R con tapa
 // cerrada, cuenta, recibir desde el PC. Reproducción: temporizador para dormir,
 // ecualizador, volumen normalizado y modo segundo plano (beta). Pantalla: tema, diseño
-// del visualizador y qué se ve arriba en Local.
-#define SETTINGS_ROWS 13
-#define SETTINGS_PAGES 3
+// del visualizador y qué se ve arriba en Local. Juegos: cuál abre el botón del mando y su
+// dificultad.
+#define SETTINGS_ROWS 15
+#define SETTINGS_PAGES 4
 #define SETTINGS_ROW_SLEEP 5
 #define SETTINGS_ROW_EQ 6
 #define SETTINGS_ROW_NORM 7
@@ -265,9 +267,11 @@ typedef struct {
 #define SETTINGS_ROW_THEME 10
 #define SETTINGS_ROW_VIZ 11
 #define SETTINGS_ROW_LOCALTOP 12
-#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_THEME ? 2 : (row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
-#define SETTINGS_PAGE_FIRST(page) ((page) == 2 ? SETTINGS_ROW_THEME : (page) == 1 ? SETTINGS_ROW_SLEEP : 0)
-#define SETTINGS_PAGE_LAST(page) ((page) == 2 ? SETTINGS_ROWS - 1 : (page) == 1 ? SETTINGS_ROW_THEME - 1 : SETTINGS_ROW_SLEEP - 1)
+#define SETTINGS_ROW_GAME 13
+#define SETTINGS_ROW_RHLEVEL 14
+#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_GAME ? 3 : (row) >= SETTINGS_ROW_THEME ? 2 : (row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
+#define SETTINGS_PAGE_FIRST(page) ((page) == 3 ? SETTINGS_ROW_GAME : (page) == 2 ? SETTINGS_ROW_THEME : (page) == 1 ? SETTINGS_ROW_SLEEP : 0)
+#define SETTINGS_PAGE_LAST(page) ((page) == 3 ? SETTINGS_ROWS - 1 : (page) == 2 ? SETTINGS_ROW_GAME - 1 : (page) == 1 ? SETTINGS_ROW_THEME - 1 : SETTINGS_ROW_SLEEP - 1)
 // Temporizador para dormir: opciones en pantalla
 #define SLEEP_OPTS 6      // no, 15, 30, 60, 90 min, al terminar la canción
 #define SLEEP_OPT_END 5
@@ -311,6 +315,10 @@ typedef struct {
     int sleep_left_s;    // segundos que le quedan (si corre por tiempo)
     int viz;             // diseño del visualizador (VizStyle)
     bool local_viz;      // Local: visualizador arriba en vez de carátulas
+    int game;            // minijuego elegido (GAME_*)
+    int rh_level;        // dificultad del de ritmo
+    int rh_records;      // canciones con récord
+    int cube_best;       // récord de Cubo vs. Ruido
     int eq;              // ecualizador (FX_EQ_*)
     bool norm;           // volumen normalizado
     float norm_db;       // lo que ajusta ahora a la canción que suena
@@ -359,6 +367,9 @@ void gfx_coverflow_reset(void);
 
 // Pantalla superior con el minijuego (energy 0..1: graves de la música)
 void gfx_render_game_top(const PlaybackViewModel* playback, const GameState* g, float energy);
+
+// Juego de ritmo: pista con las notas de la canción que suena
+void gfx_render_rhythm_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot);
 
 // Pantalla superior de una playlist abierta: carátula, datos y lo que suena
 void gfx_render_playlist_top(const PlaylistTopViewModel* pl, const PlaybackViewModel* playback,

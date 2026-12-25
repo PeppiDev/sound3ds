@@ -96,6 +96,17 @@ int audio_get_buffer_fill_percent(void);
 // Devuelve la frecuencia, o 0 si no hay nada sonando.
 int audio_get_playing_samples(int16_t* out_samples, size_t num_samples);
 
+// Audio por adelantado, para el juego de ritmo: con esto activo, cada canción que empiece
+// después de audio_clear_buffers junta AUDIO_AHEAD_MS ya decodificados (y analizados con
+// chart_feed) antes de sonar, y espera a audio_ahead_release. Al desactivarlo, lo que queda
+// guardado termina de sonar sin cortes.
+#define AUDIO_AHEAD_MS 2500
+bool audio_set_ahead(bool on, int chart_level);   // false = sin memoria
+bool audio_ahead_active(void);    // la canción actual va con adelanto
+bool audio_ahead_ready(void);     // ya juntó lo necesario (o la canción es más corta)
+void audio_ahead_release(void);   // que empiece a sonar
+uint32_t audio_ahead_epoch(void); // cambia con cada canción (o salto) que empieza de cero
+
 // Con la tapa cerrada: si el sistema durmió el DSP, lo vuelve a despertar
 void audio_keep_dsp_awake(void);
 
