@@ -50,6 +50,7 @@ typedef enum {
     UI_ACTION_PLAYLIST_MENU, // Local (Y o el botón de la barra): playlists propias de la canción enfocada
     UI_ACTION_SHEET_PICK,   // menú de opciones: elegida la opción track_index
     UI_ACTION_SHEET_CLOSE,
+    UI_ACTION_LYRICS_SHIFT,   // ajustar los tiempos de la letra (option: 1 adelantar, -1 atrasar)
     UI_ACTION_LYRICS   // Local: mostrar u ocultar la letra de lo que suena
 } UIActionType;
 

@@ -488,6 +488,73 @@ static bool s_pending = false;
 static Thread s_thread = NULL;
 static uint32_t s_gen = 0;
 
+// --- Ajuste por canción: "clave ms" por línea ---
+#define SHIFT_PATH "sdmc:/3ds/sound3ds/lyrics_shift.txt"
+#define SHIFT_MAX  300
+#define SHIFT_LIMIT 5000
+static struct { u64 key; int ms; } s_shifts[SHIFT_MAX];
+static int s_shift_n = -1;          // -1: todavía no se lee el archivo
+static u64 s_shift_dirty_at = 0;    // 0: nada por guardar
+
+static u64 path_key(const char* p) {
+    u64 h = 14695981039346656037ull;
+    for (; *p; p++) h = (h ^ (u8)tolower((unsigned char)*p)) * 1099511628211ull;
+    return h;
+}
+
+static int shift_index(void) {
+    if (s_shift_n < 0) {
+        s_shift_n = 0;
+        FILE* f = fopen(SHIFT_PATH, "r");
+        if (f) {
+            unsigned long long key;
+            int ms;
+            while (s_shift_n < SHIFT_MAX && fscanf(f, "%llx %d", &key, &ms) == 2) {
+                s_shifts[s_shift_n].key = key;
+                s_shifts[s_shift_n++].ms = ms;
+            }
+            fclose(f);
+        }
+    }
+    u64 key = path_key(s_want);
+    for (int i = 0; i < s_shift_n; i++) if (s_shifts[i].key == key) return i;
+    return -1;
+}
+
+int lyrics_shift(void) {
+    static uint32_t gen = 0;
+    static int ms = 0;
+    if (gen != s_gen || s_shift_dirty_at) {   // solo se busca al cambiar de canción o de ajuste
+        gen = s_gen;
+        int i = s_want[0] ? shift_index() : -1;
+        ms = i >= 0 ? s_shifts[i].ms : 0;
+    }
+    return ms;
+}
+
+void lyrics_shift_add(int ms) {
+    if (!s_want[0]) return;
+    int i = shift_index();
+    if (i < 0) {
+        if (s_shift_n == SHIFT_MAX) memmove(&s_shifts[0], &s_shifts[1], sizeof(s_shifts[0]) * (size_t)--s_shift_n);
+        i = s_shift_n++;
+        s_shifts[i].key = path_key(s_want);
+        s_shifts[i].ms = 0;
+    }
+    int v = s_shifts[i].ms + ms;
+    s_shifts[i].ms = v > SHIFT_LIMIT ? SHIFT_LIMIT : v < -SHIFT_LIMIT ? -SHIFT_LIMIT : v;
+    s_shift_dirty_at = osGetTime();
+}
+
+static void shift_save(void) {
+    s_shift_dirty_at = 0;
+    FILE* f = fopen(SHIFT_PATH, "w");
+    if (!f) return;
+    for (int i = 0; i < s_shift_n; i++)
+        if (s_shifts[i].ms) fprintf(f, "%016llx %d\n", (unsigned long long)s_shifts[i].key, s_shifts[i].ms);
+    fclose(f);
+}
+
 static void worker(void* arg) {
     (void)arg;
     s_new_ok = lyrics_read(s_job, &s_new);
@@ -509,6 +576,8 @@ void lyrics_reload(void) {
 }
 
 void lyrics_poll(void) {
+    // No en cada toque: cuando se deja de ajustar
+    if (s_shift_dirty_at && osGetTime() - s_shift_dirty_at > 2000) shift_save();
     if (s_thread && s_done) {
         threadJoin(s_thread, U64_MAX);
         threadFree(s_thread);
@@ -539,6 +608,7 @@ uint32_t lyrics_generation(void) { return s_gen; }
 bool lyrics_loading(void) { return s_pending || s_thread != NULL; }
 
 void lyrics_exit(void) {
+    if (s_shift_dirty_at) shift_save();
     if (s_thread) {
         threadJoin(s_thread, U64_MAX);
         threadFree(s_thread);

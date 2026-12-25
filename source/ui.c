@@ -125,6 +125,12 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
         out_event->type = UI_ACTION_CURSOR_DOWN;
         return true;
     }
+    bool timed = lyrics && view->lyrics->ly && view->lyrics->ly->synced;
+    if (timed && (kDown & (KEY_DLEFT | KEY_DRIGHT))) {
+        out_event->type = UI_ACTION_LYRICS_SHIFT;
+        out_event->option = (kDown & KEY_DRIGHT) ? 1 : -1;
+        return true;
+    }
     // En Local la cruceta izquierda/derecha recorre los álbumes del cover flow;
     // en SoundCloud cambia de página
     if (kDown & KEY_DLEFT) {
@@ -179,6 +185,11 @@ bool ui_update(u32 kDown, u32 kHeld, touchPosition touch, AppMode mode, bool gam
                     out_event->track_index = k;
                     return true;
                 }
+        }
+        if (in_header && timed && x >= LYRICS_SHIFT_X) {
+            out_event->type = UI_ACTION_LYRICS_SHIFT;
+            out_event->option = x >= LYRICS_SHIFT_X + LYRICS_SHIFT_W / 2 ? 1 : -1;
+            return true;
         }
         if (in_header && lyrics) {
             out_event->type = UI_ACTION_LYRICS;

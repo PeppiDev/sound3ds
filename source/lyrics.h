@@ -39,4 +39,8 @@ uint32_t lyrics_generation(void);       // cambia con cada letra (para rehacer e
 bool lyrics_loading(void);
 void lyrics_exit(void);
 
+// Ajuste a mano de la canción que suena, en ms (positivo = la letra se adelanta). Se recuerda.
+int  lyrics_shift(void);
+void lyrics_shift_add(int ms);
+
 #endif // LYRICS_H

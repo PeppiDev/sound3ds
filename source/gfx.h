@@ -145,10 +145,13 @@ typedef struct {
 // Letra de lo que suena, en el lugar de la lista (pantalla de abajo)
 #define LYRICS_AREA_Y 42
 #define LYRICS_AREA_H 103
+#define LYRICS_SHIFT_X 216   // ajuste de los tiempos, en la cabecera
+#define LYRICS_SHIFT_W 94
 typedef struct {
     const Lyrics* ly;        // NULL: no hay (o se está leyendo)
     uint32_t generation;     // cambia con cada letra
     bool loading;
+    int shift_ms;            // ajuste a mano de esta canción
     bool has_song;           // suena una canción local
 } LyricsViewModel;
 

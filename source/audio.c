@@ -550,11 +550,23 @@ static bool ndsp_service(void) {
     return queued;
 }
 
+// Muestras encoladas que aún no se oyen. Del bloque que suena se descuenta lo ya tocado: si
+// no, la posición avanzaría de a 93 ms y siempre atrasada (se nota en la letra).
 static size_t ndsp_buffered_samples(void) {
     size_t total = 0;
-    for (int i = 0; i < AUDIO_NUM_BUFFERS; i++) {
-        u8 st = s_audio.ndsp.wbuf[i].status;
-        if (st == NDSP_WBUF_QUEUED || st == NDSP_WBUF_PLAYING) total += AUDIO_BUF_SAMPLES;
+    // El hilo de NDSP puede cambiar de bloque entre una lectura y otra: repetir si pasó
+    for (int tries = 0; tries < 4; tries++) {
+        u16 seq = ndspChnGetWaveBufSeq(0);
+        u32 pos = ndspChnGetSamplePos(0);
+        bool playing = false;
+        total = 0;
+        for (int i = 0; i < AUDIO_NUM_BUFFERS; i++) {
+            u8 st = s_audio.ndsp.wbuf[i].status;
+            if (st == NDSP_WBUF_QUEUED || st == NDSP_WBUF_PLAYING) total += AUDIO_BUF_SAMPLES;
+            playing = playing || st == NDSP_WBUF_PLAYING;
+        }
+        if (playing) total -= pos < AUDIO_BUF_SAMPLES ? pos : AUDIO_BUF_SAMPLES;
+        if (ndspChnGetWaveBufSeq(0) == seq) break;
     }
     return total;
 }

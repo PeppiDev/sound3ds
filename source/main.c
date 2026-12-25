@@ -475,6 +475,7 @@ static void lyrics_tick(void) {
     s_lyrics_vm.ly = lyrics_current();
     s_lyrics_vm.generation = lyrics_generation();
     s_lyrics_vm.loading = lyrics_loading();
+    s_lyrics_vm.shift_ms = lyrics_shift();
     s_lyrics_vm.has_song = song;
     s_local_view.lyrics_btn = s_lyrics_vm.ly != NULL;
     s_local_view.lyrics = s_lyrics_open ? &s_lyrics_vm : NULL;
@@ -2478,6 +2479,7 @@ static void handle_event(const UIEvent* ev) {
         case UI_ACTION_FAVORITE:   toggle_favorite(); break;
         case UI_ACTION_SCRUB_DRAG: s_playback.scrub_preview = ev->seek_ratio; break;
         case UI_ACTION_SEEK:       seek_to(ev->seek_ratio); break;
+        case UI_ACTION_LYRICS_SHIFT: lyrics_shift_add(ev->option * 100); break;
         case UI_ACTION_LYRICS:     s_lyrics_open = !s_lyrics_open; break;
         case UI_ACTION_CURSOR_UP:
             if (v->lyrics) gfx_lyrics_scroll(-34.0f, false);
@@ -3148,7 +3150,21 @@ static void autotest_step(void) {
             UIEvent ev = { .type = UI_ACTION_LYRICS };
             handle_event(&ev);
             stage++; at = now;
+        } else if (stage == 3 && now - at > 500 && now - at < 4500) {
+            // Cuánto se aparta la posición del reloj (debería avanzar parejo)
+            static s64 lo = INT64_MAX, hi = INT64_MIN;
+            static bool told = false;
+            s64 d = (s64)audio_get_position_ms() - (s64)osGetTime();
+            if (d < lo) lo = d;
+            if (d > hi) hi = d;
+            if (now - at > 4000 && !told) {
+                told = true;
+                dlog("autotest lyrics: %s, la posicion oscila %ld ms", audio_get_backend_name(), (long)(hi - lo));
+            }
         } else if (stage == 3 && now - at > 5000) {
+            UIEvent ev = { .type = UI_ACTION_LYRICS_SHIFT, .option = 1 };
+            handle_event(&ev);
+            handle_event(&ev);
             seek_to(0.75f);
             stage++; at = now;
         } else if (stage == 4 && now - at > 4000) {

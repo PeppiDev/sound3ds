@@ -7,6 +7,7 @@
 #include "i18n.h"
 #include "ui_font_bcfnt.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
@@ -30,6 +31,7 @@ static struct {
 
 // Fuente de la interfaz (ver pick_font)
 static C2D_Font s_ui_font = NULL;
+static float s_ui_w = 1.0f;   // ancho de la tabla de la fuente -> ancho que dibuja Citro2D
 static float s_ui_k = 1.0f;
 
 // Segundos desde que arrancó la app, acotados a una hora: osGetTime() cuenta
@@ -56,6 +58,9 @@ bool gfx_init(void) {
     if (s_ui_font) {
         int ui_asc = C2D_FontGetInfo(s_ui_font)->ascent;
         if (ui_asc > 0) s_ui_k = (float)fontGetInfo(NULL)->ascent / ui_asc;
+        // Citro2D escala cada fuente para que su celda mida 30 px, como la del sistema
+        int cell = C2D_FontGetInfo(s_ui_font)->tglp->cellHeight;
+        if (cell > 0) s_ui_w = 30.0f / cell;
     }
     s_gfx.start_ms = osGetTime();
 
@@ -128,7 +133,7 @@ static C2D_Font pick_font(const char* str) {
 
 static float char_width(C2D_Font f, uint32_t cp) {
     if (!f) return fontGetCharWidthInfo(NULL, fontGlyphIndexFromCodePoint(NULL, cp))->charWidth;
-    return C2D_FontGetCharWidthInfo(f, C2D_FontGlyphIndexFromCodePoint(f, cp))->charWidth * s_ui_k;
+    return C2D_FontGetCharWidthInfo(f, C2D_FontGlyphIndexFromCodePoint(f, cp))->charWidth * s_ui_k * s_ui_w;
 }
 
 // Dibuja un texto ya traducido con la fuente dada (NULL = sistema)
@@ -1148,6 +1153,7 @@ void gfx_render_top(const PlaybackViewModel* playback, const uint8_t bands[16], 
 #define LY_ROW_H    17.0f
 #define LY_SCALE    0.48f
 #define LY_MAX_ROWS 3000
+#define LY_LEAD_MS  150     // la línea se enciende justo antes de la voz, para alcanzar a leerla
 #define LY_MANUAL_MS 4000   // tras moverla a mano, cuánto tarda en volver a seguir la canción
 
 typedef struct { uint16_t line, off, len; float w; } LyricRow;
@@ -1227,18 +1233,36 @@ void gfx_lyrics_scroll(float dy, bool now) {
 static void draw_lyrics(const PlaybackViewModel* playback, const LyricsViewModel* vm, bool touch_down, int touch_x,
                         int touch_y, const UITheme* theme) {
     // Cabecera: tocarla (o B) vuelve a la lista
-    bool active = touch_down && touch_x >= SEARCH_BAR_X && touch_y >= SEARCH_BAR_Y && touch_y <= SEARCH_BAR_Y + SEARCH_BAR_H;
+    bool active = touch_down && touch_x >= SEARCH_BAR_X && touch_x < LYRICS_SHIFT_X && touch_y >= SEARCH_BAR_Y && touch_y <= SEARCH_BAR_Y + SEARCH_BAR_H;
     fill_round_rect(SEARCH_BAR_X, SEARCH_BAR_Y, BACK_CHIP_W, SEARCH_BAR_H, 7, 0.5f,
                     active ? theme->accent_active : theme->control_btn_bg);
     icon_chevron(SEARCH_BAR_X + BACK_CHIP_W / 2.0f - 1, SEARCH_BAR_Y + SEARCH_BAR_H / 2.0f, 12, false, theme->control_icon);
     icon_mic(SEARCH_BAR_X + BACK_CHIP_W + 16, SEARCH_BAR_Y + SEARCH_BAR_H / 2.0f, 16, theme->accent);
     draw_text_fit(SEARCH_BAR_X + BACK_CHIP_W + 30, 14, 0.45f, theme->text_primary,
-                  vm->has_song ? playback->title : "Letra", SCREEN_BOT_W - 100);
+                  vm->has_song ? playback->title : "Letra", vm->ly && vm->ly->synced ? LYRICS_SHIFT_X - 88 : SCREEN_BOT_W - 100);
+    if (vm->ly && vm->ly->synced) {
+        // "- 0.0 s +": también con la cruceta a los lados
+        const float cy = SEARCH_BAR_Y + SEARCH_BAR_H / 2.0f, half = LYRICS_SHIFT_W / 2.0f;
+        int side = touch_down && touch_x >= LYRICS_SHIFT_X && touch_y >= SEARCH_BAR_Y && touch_y <= SEARCH_BAR_Y + SEARCH_BAR_H
+                 ? (touch_x >= LYRICS_SHIFT_X + half ? 1 : -1) : 0;
+        fill_round_rect(LYRICS_SHIFT_X, SEARCH_BAR_Y + 2, LYRICS_SHIFT_W, SEARCH_BAR_H - 4, 7, 0.5f, theme->control_btn_bg);
+        for (int k = -1; k <= 1; k += 2) {
+            float x = LYRICS_SHIFT_X + half + k * (half - 13);
+            u32 c = side == k ? theme->accent : theme->control_icon;
+            C2D_DrawRectSolid(x - 5, cy - 1, 0.6f, 10, 2, c);
+            if (k > 0) C2D_DrawRectSolid(x - 1, cy - 5, 0.6f, 2, 10, c);
+        }
+        char shift[16];
+        int tenths = vm->shift_ms / 100;
+        snprintf(shift, sizeof(shift), "%s%d.%d s", tenths > 0 ? "+" : tenths < 0 ? "-" : "", abs(tenths) / 10, abs(tenths) % 10);
+        draw_text_centered(LYRICS_SHIFT_X + half, 15, 0.40f, tenths ? theme->accent : theme->text_secondary, shift);
+    }
 
     fill_round_rect(10, LYRICS_AREA_Y, SCREEN_BOT_W - 20, LYRICS_AREA_H, 8, 0.45f, theme->panel_bg);
     u64 now = osGetTime();
     const Lyrics* ly = vm->ly;
-    int cur = lyrics_line_at(ly, playback->elapsed_ms);
+    int64_t at = (int64_t)playback->elapsed_ms + LY_LEAD_MS + vm->shift_ms;
+    int cur = at < 0 ? -1 : lyrics_line_at(ly, (uint32_t)at);
     if (vm->generation != s_ly_gen) {
         s_ly_gen = vm->generation;
         s_ly_synced = ly && ly->synced;
