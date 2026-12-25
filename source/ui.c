@@ -437,6 +437,35 @@ bool ui_update_settings(u32 kDown, touchPosition touch, UIEvent* out_event) {
     return false;
 }
 
+bool ui_update_welcome(u32 kDown, touchPosition touch, int page, UIEvent* out_event) {
+    memset(out_event, 0, sizeof(UIEvent));
+    out_event->track_index = -1;
+    if (kDown & KEY_A) { out_event->type = UI_ACTION_WELCOME_NEXT; return true; }
+    if (kDown & KEY_B) { out_event->type = UI_ACTION_WELCOME_BACK; return true; }
+    if ((kDown & KEY_X) && page == WELCOME_MUSIC) { out_event->type = UI_ACTION_WELCOME_SCAN; return true; }
+    if (kDown & KEY_DUP) { out_event->type = UI_ACTION_CURSOR_UP; return true; }
+    if (kDown & KEY_DDOWN) { out_event->type = UI_ACTION_CURSOR_DOWN; return true; }
+    if (kDown & KEY_DLEFT) { out_event->type = UI_ACTION_PAGE_PREV; return true; }
+    if (kDown & KEY_DRIGHT) { out_event->type = UI_ACTION_PAGE_NEXT; return true; }
+    if (kDown & KEY_TOUCH) {
+        int x = touch.px, y = touch.py;
+        if (y >= WELCOME_BTN_Y) {
+            if (x >= WELCOME_BACK_X && x <= WELCOME_BACK_X + WELCOME_BACK_W) out_event->type = UI_ACTION_WELCOME_BACK;
+            else if (page == WELCOME_MUSIC && x >= WELCOME_SCAN_X && x <= WELCOME_SCAN_X + WELCOME_SCAN_W)
+                out_event->type = UI_ACTION_WELCOME_SCAN;
+            else if (x >= WELCOME_NEXT_X && x <= WELCOME_NEXT_X + WELCOME_NEXT_W) out_event->type = UI_ACTION_WELCOME_NEXT;
+            return out_event->type != UI_ACTION_NONE;
+        }
+        int i = gfx_welcome_row_at(page, x, y);
+        if (i >= 0) {
+            out_event->type = UI_ACTION_WELCOME_PICK;
+            out_event->track_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ui_update_themes(u32 kDown, touchPosition touch, UIEvent* out_event) {
     memset(out_event, 0, sizeof(UIEvent));
     out_event->track_index = -1;

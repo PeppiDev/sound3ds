@@ -51,6 +51,10 @@ typedef enum {
     UI_ACTION_SHEET_PICK,   // menú de opciones: elegida la opción track_index
     UI_ACTION_SHEET_CLOSE,
     UI_ACTION_LYRICS_SHIFT,   // ajustar los tiempos de la letra (option: 1 adelantar, -1 atrasar)
+    UI_ACTION_WELCOME_NEXT,
+    UI_ACTION_WELCOME_BACK,
+    UI_ACTION_WELCOME_SCAN,
+    UI_ACTION_WELCOME_PICK,   // bienvenida: fila o tema track_index
     UI_ACTION_LYRICS   // Local: mostrar u ocultar la letra de lo que suena
 } UIActionType;
 
@@ -84,6 +88,9 @@ bool ui_update_sheet(u32 kDown, touchPosition touch, const SheetViewModel* sh, U
 
 // Entrada mientras la pantalla de configuración está abierta
 bool ui_update_settings(u32 kDown, touchPosition touch, UIEvent* out_event);
+
+// Entrada durante la bienvenida (page: WELCOME_*)
+bool ui_update_welcome(u32 kDown, touchPosition touch, int page, UIEvent* out_event);
 
 // Entrada mientras está abierto el selector de temas
 bool ui_update_themes(u32 kDown, touchPosition touch, UIEvent* out_event);

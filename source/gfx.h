@@ -258,7 +258,7 @@ typedef struct {
 // ecualizador, volumen normalizado y modo segundo plano (beta). Pantalla: tema, diseño
 // del visualizador y qué se ve arriba en Local. Juegos: cuál abre el botón del mando y su
 // dificultad.
-#define SETTINGS_ROWS 15
+#define SETTINGS_ROWS 16
 #define SETTINGS_PAGES 4
 #define SETTINGS_ROW_SLEEP 5
 #define SETTINGS_ROW_EQ 6
@@ -268,8 +268,9 @@ typedef struct {
 #define SETTINGS_ROW_THEME 10
 #define SETTINGS_ROW_VIZ 11
 #define SETTINGS_ROW_LOCALTOP 12
-#define SETTINGS_ROW_GAME 13
-#define SETTINGS_ROW_RHLEVEL 14
+#define SETTINGS_ROW_WELCOME 13   // en Pantalla, al final
+#define SETTINGS_ROW_GAME 14
+#define SETTINGS_ROW_RHLEVEL 15
 #define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_GAME ? 3 : (row) >= SETTINGS_ROW_THEME ? 2 : (row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
 #define SETTINGS_PAGE_FIRST(page) ((page) == 3 ? SETTINGS_ROW_GAME : (page) == 2 ? SETTINGS_ROW_THEME : (page) == 1 ? SETTINGS_ROW_SLEEP : 0)
 #define SETTINGS_PAGE_LAST(page) ((page) == 3 ? SETTINGS_ROWS - 1 : (page) == 2 ? SETTINGS_ROW_GAME - 1 : (page) == 1 ? SETTINGS_ROW_THEME - 1 : SETTINGS_ROW_SLEEP - 1)
@@ -330,6 +331,24 @@ typedef struct {
     int bg_mb;
 } SettingsViewModel;
 
+// Bienvenida: la primera vez que se abre la app (o desde Configuración -> Pantalla)
+enum { WELCOME_LANG = 0, WELCOME_THEME, WELCOME_MUSIC, WELCOME_READY, WELCOME_PAGES };
+typedef struct {
+    int page;
+    int cursor;                       // fila enfocada (idioma o de dónde sale la música)
+    bool ready[MENU_ITEMS];           // Local, SoundCloud, servidor, Bandcamp: ya hay algo ahí
+    char detail[MENU_ITEMS][96];
+} WelcomeViewModel;
+#define WELCOME_BTN_Y 214
+#define WELCOME_BTN_H 22
+#define WELCOME_BACK_X 10
+#define WELCOME_BACK_W 80
+#define WELCOME_SCAN_X 98
+#define WELCOME_SCAN_W 108
+#define WELCOME_NEXT_X 214
+#define WELCOME_NEXT_W 96
+int gfx_welcome_row_at(int page, int x, int y);   // fila o tema tocado; -1 si ninguno
+
 // Inicializa subsistemas gráficos de 3DS y buffers de texto
 bool gfx_init(void);
 
@@ -372,6 +391,8 @@ void gfx_render_game_top(const PlaybackViewModel* playback, const GameState* g, 
 
 // Juego de ritmo: pista con las notas de la canción que suena
 void gfx_render_rhythm_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot);
+void gfx_render_welcome_top(const PlaybackViewModel* playback, const WelcomeViewModel* w, const MascotViewModel* mascot);
+void gfx_render_welcome_bottom(const WelcomeViewModel* w, bool touch_down, int touch_x, int touch_y);
 void gfx_render_jump_top(const PlaybackViewModel* playback, const RhythmState* g, const MascotViewModel* mascot);
 void gfx_render_breakout_top(const PlaybackViewModel* playback, const BreakoutState* g, float energy);
 

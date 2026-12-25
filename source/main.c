@@ -81,6 +81,8 @@ static SettingsViewModel s_settings_vm;
 // Recibir desde el PC: lector de QR de Sound3DS Share (canciones o la cuenta)
 #define SCAN_FOUND_ANIM_S 0.45f   // cuánto se muestra "QR detectado" antes de procesarlo
 static bool s_scan_open = false;
+static bool s_welcome_open = false;
+static WelcomeViewModel s_welcome;
 static ScanViewModel s_scan_vm;
 static char s_scan_text[1024];
 
@@ -1657,6 +1659,108 @@ static void open_themes(void) {
     s_theme_cursor = (int)theme_get_current_id();
 }
 
+// Algo tapa la pantalla de abajo y se queda con los botones
+static bool overlay_open(void) {
+    return s_dialog_open || s_sheet_open || s_scan_open || s_welcome_open || s_themes_open || s_settings_open;
+}
+
+// ---------------------------------------------------------------------------
+// Bienvenida: idioma, tema, de dónde sale la música y lo básico
+// ---------------------------------------------------------------------------
+
+static void welcome_page(int page) {
+    s_welcome.page = page;
+    s_welcome.cursor = page == WELCOME_LANG ? g_settings.lang == LANG_EN : 0;
+}
+
+static void open_welcome(void) {
+    s_settings_open = false;
+    s_welcome_open = true;
+    welcome_page(WELCOME_LANG);
+}
+
+static void close_welcome(void) {
+    s_welcome_open = false;
+    g_settings.welcomed = true;
+    settings_save();
+}
+
+static void welcome_lang(int k) {
+    s_welcome.cursor = k;
+    g_settings.lang = k == 1 ? LANG_EN : LANG_ES;
+    i18n_set(g_settings.lang);
+}
+
+static void welcome_refresh(void) {
+    WelcomeViewModel* w = &s_welcome;
+    char name[64];
+    w->ready[0] = s_local_count > 0;
+    if (s_local_count > 0) snprintf(w->detail[0], sizeof(w->detail[0]), "%d %s", s_local_count, L(s_local_count == 1 ? "canción" : "canciones"));
+    else snprintf(w->detail[0], sizeof(w->detail[0]), "%s", L("Aún no hay canciones en la SD"));
+    account_username(name, sizeof(name));
+    w->ready[1] = account_connected();
+    if (w->ready[1]) snprintf(w->detail[1], sizeof(w->detail[1]), L("Conectado: %s"), name);
+    else snprintf(w->detail[1], sizeof(w->detail[1]), "%s", L("Funciona sin cuenta"));
+    subsonic_label(w->detail[2], sizeof(w->detail[2]));
+    w->ready[2] = subsonic_configured();
+    if (!w->ready[2]) snprintf(w->detail[2], sizeof(w->detail[2]), "%s", L("Opcional: Navidrome o Subsonic"));
+    bandcamp_label(name, sizeof(name));
+    w->ready[3] = bandcamp_connected();
+    if (w->ready[3]) snprintf(w->detail[3], sizeof(w->detail[3]), L("Conectado: %s"), name);
+    else snprintf(w->detail[3], sizeof(w->detail[3]), "%s", L("Funciona sin cuenta"));
+}
+
+static void handle_welcome_event(const UIEvent* ev) {
+    WelcomeViewModel* w = &s_welcome;
+    switch (ev->type) {
+        case UI_ACTION_WELCOME_NEXT:
+            settings_save();   // lo elegido queda aunque se apague a mitad
+            if (w->page == WELCOME_READY) close_welcome();
+            else welcome_page(w->page + 1);
+            break;
+        case UI_ACTION_WELCOME_BACK:
+            if (w->page == WELCOME_LANG) close_welcome();
+            else welcome_page(w->page - 1);
+            break;
+        case UI_ACTION_WELCOME_SCAN: open_scan(); break;
+        case UI_ACTION_WELCOME_PICK:
+            if (w->page == WELCOME_LANG) welcome_lang(ev->track_index);
+            else if (w->page == WELCOME_THEME) theme_set((ThemeId)ev->track_index);
+            else w->cursor = ev->track_index;
+            break;
+        default: {
+            bool up = ev->type == UI_ACTION_CURSOR_UP, down = ev->type == UI_ACTION_CURSOR_DOWN;
+            if (w->page == WELCOME_LANG) {
+                if (up || down) welcome_lang(!w->cursor);
+            } else if (w->page == WELCOME_THEME) {
+                // Igual que el selector de temas, pero se aplica al moverse
+                int c = (int)theme_get_current_id(), n = THEME_COUNT;
+                if (ev->type == UI_ACTION_PAGE_PREV) c = (c + n - 1) % n;
+                else if (ev->type == UI_ACTION_PAGE_NEXT) c = (c + 1) % n;
+                else if (up && c >= THEME_PICK_COLS) c -= THEME_PICK_COLS;
+                else if (down && c / THEME_PICK_COLS < (n - 1) / THEME_PICK_COLS) c = c + THEME_PICK_COLS < n ? c + THEME_PICK_COLS : n - 1;
+                theme_set((ThemeId)c);
+            } else if (w->page == WELCOME_MUSIC) {
+                if (up) w->cursor = (w->cursor + MENU_ITEMS - 1) % MENU_ITEMS;
+                if (down) w->cursor = (w->cursor + 1) % MENU_ITEMS;
+            }
+            break;
+        }
+    }
+}
+
+// Primera vez: partir con el idioma de la consola
+static void welcome_first_start(void) {
+    if (g_settings.welcomed) return;
+    if (R_SUCCEEDED(cfguInit())) {
+        u8 lang = CFG_LANGUAGE_EN;
+        if (R_SUCCEEDED(CFGU_GetSystemLanguage(&lang))) g_settings.lang = lang == CFG_LANGUAGE_ES ? LANG_ES : LANG_EN;
+        cfguExit();
+        i18n_set(g_settings.lang);
+    }
+    open_welcome();
+}
+
 static void handle_themes_event(const UIEvent* ev) {
     int n = THEME_COUNT, c = s_theme_cursor;
     switch (ev->type) {
@@ -1854,6 +1958,8 @@ static void handle_settings_event(const UIEvent* ev) {
                 g_settings.viz = ev->option > 0 ? ev->option - 1
                                : (g_settings.viz + (ev->option < 0 ? VIZ_COUNT - 1 : 1)) % VIZ_COUNT;
                 settings_save();
+            } else if (row == SETTINGS_ROW_WELCOME) {
+                open_welcome();
             } else if (row == SETTINGS_ROW_GAME) {
                 g_settings.game = ev->option > 0 ? ev->option - 1 : (g_settings.game + (ev->option < 0 ? GAME_COUNT - 1 : 1)) % GAME_COUNT;
                 // Si había uno a la vista, el nuevo entra desde cero
@@ -3297,6 +3403,41 @@ static void autotest_step(void) {
         }
         return;
     }
+    // "welcome" / "welcome|1": recorre la bienvenida (tiene que faltar settings.ini) y la reabre desde Configuración
+    if (strcmp(query, "welcome") == 0) {
+        if (stage >= 1 && stage <= 9 && now - t0 > 4000 && now - t_stage > 4000) {
+            static const UIActionType steps[9] = { UI_ACTION_CURSOR_DOWN, UI_ACTION_WELCOME_NEXT, UI_ACTION_PAGE_NEXT, UI_ACTION_WELCOME_NEXT,
+                                                   UI_ACTION_CURSOR_DOWN, UI_ACTION_CURSOR_DOWN, UI_ACTION_CURSOR_DOWN,
+                                                   UI_ACTION_WELCOME_NEXT, UI_ACTION_WELCOME_NEXT };
+            UIEvent ev = { .type = steps[stage - 1], .track_index = -1 };
+            dlog("autotest welcome: abierta=%d pagina=%d cursor=%d idioma=%d tema=%d", (int)s_welcome_open, s_welcome.page,
+                 s_welcome.cursor, (int)g_settings.lang, (int)theme_get_current_id());
+            // "welcome|1": en inglés, y abre y cierra el lector de QR desde la página de música
+            if (pick == 1 && stage == 1) ev.type = UI_ACTION_NONE;
+            if (pick == 1 && stage == 7) open_scan();
+            if (pick == 1 && stage == 8) {
+                UIEvent back = { .type = UI_ACTION_SCAN_CLOSE };
+                dlog("autotest welcome: qr=%d", (int)s_scan_open);
+                handle_scan_event(&back);
+                dlog("autotest welcome: qr=%d abierta=%d pagina=%d", (int)s_scan_open, (int)s_welcome_open, s_welcome.page);
+            }
+            handle_welcome_event(&ev);
+            t_stage = now;
+            stage++;
+        } else if (stage == 10 && now - t_stage > 4000) {
+            dlog("autotest welcome: abierta=%d", (int)s_welcome_open);
+            s_settings_open = true;
+            s_settings_vm.cursor = SETTINGS_ROW_WELCOME;
+            t_stage = now;
+            stage = 11;
+        } else if (stage == 11 && now - t_stage > 4000) {
+            UIEvent ev = { .type = UI_ACTION_SETTINGS_TOGGLE, .track_index = -1 };
+            handle_settings_event(&ev);
+            dlog("autotest welcome: reabierta=%d", (int)s_welcome_open);
+            stage = 99;
+        }
+        return;
+    }
     // "viz|tema|captura": reproduce, y recorre los diseños (o los temas con su propio diseño)
     if (strcmp(query, "viz") == 0) {
         if (stage == 1 && now - t0 > 3000 && s_local_scanned && s_local_count > 0) {
@@ -4030,6 +4171,7 @@ int main(int argc, char* argv[]) {
     game_init(&s_game);
     rhythm_init(&s_rhythm);
     breakout_init(&s_breakout);
+    welcome_first_start();
 
     // Volumen de la app al máximo: el nivel lo fija el deslizador físico de la consola
     s_playback.volume = 1.0f;
@@ -4214,7 +4356,7 @@ int main(int argc, char* argv[]) {
                 }
             }
         } else {
-            bool overlay = s_dialog_open || s_sheet_open || s_scan_open || s_themes_open || s_settings_open;
+            bool overlay = overlay_open();
             if (!overlay) kDown = rhythm_keys(kDown);
             if ((kDown & KEY_START) && !bg_op_busy()) break;
             if (kDown || (kHeld & KEY_TOUCH)) last_input = osGetTime();
@@ -4228,6 +4370,8 @@ int main(int argc, char* argv[]) {
             } else if (s_scan_open) {
                 bool done = s_scan_vm.state == SCAN_DONE || s_scan_vm.state == SCAN_ERROR;
                 if (ui_update_scan(kDown, touch, done, &event)) handle_scan_event(&event);
+            } else if (s_welcome_open) {
+                if (ui_update_welcome(kDown, touch, s_welcome.page, &event)) handle_welcome_event(&event);
             } else if (s_themes_open) {
                 if (ui_update_themes(kDown, touch, &event)) handle_themes_event(&event);
             } else if (s_settings_open) {
@@ -4236,7 +4380,7 @@ int main(int argc, char* argv[]) {
                 handle_event(&event);
             }
 
-            if (s_mode == MODE_LOCAL && !s_dialog_open && !s_sheet_open && !s_themes_open && !s_settings_open && !s_scan_open) {
+            if (s_mode == MODE_LOCAL && !overlay_open()) {
                 static u64 ly_at = 0;
                 float dt = ly_at ? (float)(now_ms - ly_at) / 1000.0f : 0.0f;
                 ly_at = now_ms;
@@ -4411,7 +4555,8 @@ int main(int argc, char* argv[]) {
         }
 
         // Configuración > Pantalla: arriba se ve el visualizador en vivo mientras se elige
-        bool viz_preview = s_settings_open && !s_scan_open && SETTINGS_PAGE_OF(s_settings_vm.cursor) == 2;
+        bool viz_preview = !s_scan_open && ((s_settings_open && SETTINGS_PAGE_OF(s_settings_vm.cursor) == 2) ||
+                                             (s_welcome_open && s_welcome.page == WELCOME_THEME));
         {
             static u64 last_tick = 0;
             u64 tick = svcGetSystemTick();
@@ -4430,7 +4575,7 @@ int main(int argc, char* argv[]) {
 
         // Minijuego: solo se actualiza si se está viendo (reproductor, consola abierta)
         {
-            bool overlay = s_dialog_open || s_sheet_open || s_scan_open || s_themes_open || s_settings_open;
+            bool overlay = overlay_open();
             bool vis = s_show_game && game_is_rhythm() && s_mode != MODE_MENU && !s_lid_closed;
             rhythm_tick(vis, overlay, (float)(now_ms - last_game_ms) / 1000.0f, overlay ? 0 : pressed, overlay ? 0 : kHeld);
         }
@@ -4447,7 +4592,7 @@ int main(int argc, char* argv[]) {
             static bool was = false;
             bool vis = s_show_game && g_settings.game == GAME_BREAKOUT && s_mode != MODE_MENU && !s_lid_closed;
             // Con un menú encima queda en pausa
-            if (vis && !(s_dialog_open || s_sheet_open || s_scan_open || s_themes_open || s_settings_open)) {
+            if (vis && !overlay_open()) {
                 circlePosition cp;
                 hidCircleRead(&cp);
                 float stick = cp.dx / 150.0f;
@@ -4533,6 +4678,13 @@ int main(int argc, char* argv[]) {
             gfx_render_scan_top(&s_scan_vm, &s_playback);
             if (s_dialog_open) gfx_render_dialog_bottom(&s_dialog, touching, touch.px, touch.py);
             else gfx_render_scan_bottom(&s_scan_vm, touching, touch.px, touch.py);
+        } else if (s_welcome_open) {
+            welcome_refresh();
+            if (viz_preview) gfx_render_top(&s_playback, bands, peaks, &s_mascot);
+            else gfx_render_welcome_top(&s_playback, &s_welcome, &s_mascot);
+            if (s_dialog_open) gfx_render_dialog_bottom(&s_dialog, touching, touch.px, touch.py);
+            else if (s_sheet_open) gfx_render_sheet_bottom(&s_sheet, touching, touch.px, touch.py);
+            else gfx_render_welcome_bottom(&s_welcome, touching, touch.px, touch.py);
         } else if (s_mode == MODE_MENU) {
             if (viz_preview) gfx_render_top(&s_playback, bands, peaks, &s_mascot);
             else gfx_render_menu_top(&s_playback, &s_mascot);

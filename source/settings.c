@@ -13,11 +13,12 @@
 
 #define SETTINGS_PATH "sdmc:/3ds/sound3ds/settings.ini"
 
-Settings g_settings = { LANG_EN, false, REPEAT_OFF, false, LID_KEYS_TAP, 0, false, VIZ_THEME, false, GAME_CUBE, 1, false };   // inglés por defecto (sin settings.ini)
+Settings g_settings = { LANG_EN, false, REPEAT_OFF, false, LID_KEYS_TAP, 0, false, VIZ_THEME, false, GAME_CUBE, 1, false, false };   // inglés por defecto (sin settings.ini)
 
 void settings_load(void) {
     FILE* f = fopen(SETTINGS_PATH, "r");
     if (f) {
+        g_settings.welcomed = true;   // hay configuración de antes: no es la primera vez
         char line[64];
         while (fgets(line, sizeof(line), f)) {
             int v;
@@ -32,6 +33,7 @@ void settings_load(void) {
             if (sscanf(line, "local_viz=%d", &v) == 1) g_settings.local_viz = v != 0;
             if (sscanf(line, "game=%d", &v) == 1 && v >= 0 && v < GAME_COUNT) g_settings.game = v;
             if (sscanf(line, "rh_level=%d", &v) == 1 && v >= 0 && v < CHART_LEVELS) g_settings.rh_level = v;
+            if (sscanf(line, "welcomed=%d", &v) == 1) g_settings.welcomed = v != 0;
             if (sscanf(line, "bg_warned=%d", &v) == 1) g_settings.bg_warned = v != 0;
             if (sscanf(line, "theme=%d", &v) == 1) theme_set((ThemeId)v);
         }
@@ -47,10 +49,10 @@ void settings_save(void) {
     mkdir("sdmc:/3ds/sound3ds", 0777);
     FILE* f = fopen(SETTINGS_PATH, "w");
     if (!f) return;
-    fprintf(f, "lang=%d\nled_rgb=%d\nrepeat=%d\nshuffle=%d\nlid_keys=%d\ntheme=%d\nbg_warned=%d\neq=%d\nnorm=%d\nviz=%d\nlocal_viz=%d\ngame=%d\nrh_level=%d\n", (int)g_settings.lang,
+    fprintf(f, "lang=%d\nled_rgb=%d\nrepeat=%d\nshuffle=%d\nlid_keys=%d\ntheme=%d\nbg_warned=%d\neq=%d\nnorm=%d\nviz=%d\nlocal_viz=%d\ngame=%d\nrh_level=%d\nwelcomed=%d\n", (int)g_settings.lang,
             g_settings.led_rgb ? 1 : 0, (int)g_settings.repeat, g_settings.shuffle ? 1 : 0, (int)g_settings.lid_keys,
             (int)theme_get_current_id(), g_settings.bg_warned ? 1 : 0, g_settings.eq,
-            g_settings.norm ? 1 : 0, g_settings.viz, g_settings.local_viz ? 1 : 0, g_settings.game, g_settings.rh_level);
+            g_settings.norm ? 1 : 0, g_settings.viz, g_settings.local_viz ? 1 : 0, g_settings.game, g_settings.rh_level, g_settings.welcomed ? 1 : 0);
     fclose(f);
 }
 

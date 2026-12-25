@@ -2996,8 +2996,8 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112, 32, 122 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40, 84, 62 };
+static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112, 158, 32, 122 };
+static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40, 28, 84, 62 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
 static const float s_set_tab_x[SETTINGS_PAGES] = { 84, 128, 198, 246 };
@@ -3181,6 +3181,10 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         draw_text(SET_ROW_X + SET_ROW_W - 10 - text_width(oh, 0.34f), oy + 5, 0.34f, theme->text_muted, oh);
         draw_option(SETTINGS_ROW_LOCALTOP, 0, !st->local_viz, "Carátulas", theme);
         draw_option(SETTINGS_ROW_LOCALTOP, 1, st->local_viz, "Visualizador", theme);
+
+        float wy = s_set_row_y[SETTINGS_ROW_WELCOME];
+        draw_text(SET_ROW_X + 12, wy + 7, 0.45f, theme->text_primary, "Ver la bienvenida otra vez");
+        icon_chevron(SET_ROW_X + SET_ROW_W - 14, wy + 14, 11, true, theme->text_muted);
         draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
                            "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
         return;
@@ -3671,6 +3675,141 @@ void gfx_render_scan_bottom(const ScanViewModel* vm, bool touch_down, int touch_
     bool back = touch_down && touch_x >= SCAN_BACK_X && touch_x <= SCAN_BACK_X + SCAN_BACK_W &&
                 touch_y >= SCAN_BTN_Y && touch_y <= SCAN_BTN_Y + SCAN_BTN_H;
     scan_button(SCAN_BACK_X, SCAN_BACK_W, "B", done ? "Listo" : "Volver", back, done, theme);
+}
+
+// ---------------------------------------------------------------------------
+// Bienvenida: idioma, tema, de dónde sale la música y lo básico
+// ---------------------------------------------------------------------------
+
+static void welcome_row_rect(int page, int i, float* x, float* y, float* w, float* h) {
+    if (page == WELCOME_LANG) {
+        *x = 40; *w = SCREEN_BOT_W - 80; *h = 50; *y = 62 + i * 62;
+    } else {
+        *x = 12; *w = SCREEN_BOT_W - 24; *h = 38; *y = 38 + i * 43;
+    }
+}
+
+int gfx_welcome_row_at(int page, int x, int y) {
+    if (page == WELCOME_THEME) return gfx_theme_card_at(x, y);
+    int n = page == WELCOME_LANG ? 2 : page == WELCOME_MUSIC ? MENU_ITEMS : 0;
+    for (int i = 0; i < n; i++) {
+        float rx, ry, rw, rh;
+        welcome_row_rect(page, i, &rx, &ry, &rw, &rh);
+        if (x >= rx && x <= rx + rw && y >= ry - 2 && y <= ry + rh + 2) return i;
+    }
+    return -1;
+}
+
+static void welcome_icon(int i, float x, float y, const UITheme* theme) {
+    const u32 white = C2D_Color32(255, 255, 255, 255);
+    u32 bg = i == 0 ? theme->accent : i == 1 ? C2D_Color32(255, 119, 0, 255) : i == 2 ? C2D_Color32(52, 152, 219, 255)
+                                                                                     : C2D_Color32(98, 154, 169, 255);
+    fill_circle(x, y, 0.55f, 14, bg);
+    if (i == 0) icon_sdcard(x, y, 16, white, bg);
+    else if (i == 1) icon_cloud(x - 1, y + 1, 18, white);
+    else if (i == 2) icon_server(x, y, 15, white);
+    else icon_bandcamp(x, y, 15, white);
+}
+
+void gfx_render_welcome_top(const PlaybackViewModel* playback, const WelcomeViewModel* w, const MascotViewModel* mascot) {
+    const UITheme* theme = theme_get_current();
+    begin_top(theme, playback);
+    if (w->page == WELCOME_LANG) {
+        draw_mascot(200, 158, 1.9f, mascot, theme);
+        draw_text_centered(200, 172, 0.75f, theme->text_primary, "¡Hola! Esto es Sound3DS");
+        draw_text_centered(200, 200, 0.46f, theme->text_secondary, "Tu música en la 3DS. Dejémoslo a tu gusto en un minuto.");
+    } else if (w->page == WELCOME_MUSIC) {
+        static const char* const title[MENU_ITEMS] = { "Música de tu tarjeta SD", "SoundCloud", "Tu propio servidor", "Bandcamp" };
+        static const char* const body[MENU_ITEMS] = {
+            "Copia tus MP3, FLAC o AAC a la carpeta music de la tarjeta SD, o envíalos por Wi-Fi desde el PC con Sound3DS Share.",
+            "Puedes buscar y escuchar sin cuenta. Si conectas la tuya, verás también tus likes, tus playlists y tu feed.",
+            "Si tienes un servidor Navidrome o Subsonic, conéctalo para escuchar toda tu colección sin copiarla a la SD.",
+            "Busca y descubre música sin cuenta. Si conectas la tuya, verás también lo que has comprado." };
+        static const char* const how[MENU_ITEMS] = {
+            "En el PC: abre Sound3DS Share, elige canciones y toca Generar QR. Aquí, pulsa X y apunta la cámara.",
+            "En el PC: abre Sound3DS Share y toca Conectar SoundCloud. Aquí, pulsa X y apunta la cámara al QR.",
+            "En el PC: abre Sound3DS Share y toca Conectar servidor. Aquí, pulsa X y apunta la cámara al QR.",
+            "En el PC: abre Sound3DS Share y toca Conectar Bandcamp. Aquí, pulsa X y apunta la cámara al QR." };
+        int i = w->cursor >= 0 && w->cursor < MENU_ITEMS ? w->cursor : 0;
+        fill_round_rect(16, 32, SCREEN_TOP_W - 32, 168, 12, 0.4f, theme->panel_bg);
+        welcome_icon(i, 44, 58, theme);
+        draw_text(66, 47, 0.62f, theme->text_primary, title[i]);
+        float y = draw_text_wrap(32, 82, 0.46f, theme->text_secondary, body[i], SCREEN_TOP_W - 64, 18);
+        C2D_DrawRectSolid(32, y + 5, 0.5f, SCREEN_TOP_W - 64, 1, theme->panel_border);
+        if (w->ready[i] && i > 0) {
+            icon_check(42, y + 24, 14, theme->accent);
+            draw_text_fit(56, y + 16, 0.48f, theme->accent, w->detail[i], SCREEN_TOP_W - 90);
+        } else {
+            draw_text_wrap(32, y + 13, 0.46f, theme->text_primary, how[i], SCREEN_TOP_W - 64, 18);
+        }
+        draw_text_centered(200, 209, 0.42f, theme->text_muted, "Sound3DS Share es gratis: github.com/PeppiDev/sound3ds-share");
+    } else {
+        draw_mascot(200, 146, 1.7f, mascot, theme);
+        draw_text_centered(200, 162, 0.75f, theme->text_primary, "¡Todo listo!");
+        draw_text_centered(200, 192, 0.46f, theme->text_secondary, "Puedes cambiar todo esto cuando quieras en Configuración.");
+    }
+}
+
+static void welcome_tip(float y, const char* title, const char* text, const UITheme* theme) {
+    fill_round_rect(12, y, SCREEN_BOT_W - 24, 40, 8, 0.5f, theme->panel_bg);
+    C2D_DrawRectSolid(12, y + 8, 0.52f, 3, 24, theme->accent);
+    draw_text(24, y + 4, 0.46f, theme->text_primary, title);
+    draw_text_fit(24, y + 22, 0.38f, theme->text_secondary, text, SCREEN_BOT_W - 48);
+}
+
+void gfx_render_welcome_bottom(const WelcomeViewModel* w, bool touch_down, int touch_x, int touch_y) {
+    const UITheme* theme = theme_get_current();
+    const u32 white = C2D_Color32(255, 255, 255, 255);
+    C2D_TargetClear(s_gfx.bottomTarget, theme->bg_bottom);
+    C2D_SceneBegin(s_gfx.bottomTarget);
+    static const char* const titles[WELCOME_PAGES] = { "Idioma / Language", "Elige un tema", "¿De dónde sale tu música?", "Lo básico" };
+    draw_text(14, 9, 0.54f, theme->text_primary, titles[w->page]);
+    for (int i = 0; i < WELCOME_PAGES; i++) {
+        bool on = i == w->page;
+        fill_circle(SCREEN_BOT_W - 16 - (WELCOME_PAGES - 1 - i) * 13, 18, 0.55f, on ? 4.5f : 3, on ? theme->accent : theme->control_btn_bg);
+    }
+
+    int pressed = touch_down ? gfx_welcome_row_at(w->page, touch_x, touch_y) : -1;
+    if (w->page == WELCOME_THEME) {
+        ThemeId cur = theme_get_current_id();
+        for (int i = 0; i < THEME_COUNT; i++) draw_theme_card(i, (int)cur == i, pressed == i, (int)cur == i, theme);
+    } else if (w->page == WELCOME_READY) {
+        welcome_tip(38, "Con la consola cerrada también suena", "Con L y R pausas o cambias de canción", theme);
+        welcome_tip(83, "Un minijuego mientras escuchas", "Con el botón del mando; se elige en Configuración", theme);
+        welcome_tip(128, "Ajusta el sonido", "Ecualizador y volumen parejo, en Configuración", theme);
+        draw_text_centered(SCREEN_BOT_W / 2.0f, 180, 0.40f, theme->text_muted, "START cierra la aplicación");
+    } else {
+        int n = w->page == WELCOME_LANG ? 2 : MENU_ITEMS;
+        for (int i = 0; i < n; i++) {
+            float x, y, rw, rh;
+            welcome_row_rect(w->page, i, &x, &y, &rw, &rh);
+            if (i == w->cursor) fill_round_rect(x - 2, y - 2, rw + 4, rh + 4, 10, 0.48f, theme->accent);
+            fill_round_rect(x, y, rw, rh, 8, 0.5f, pressed == i ? theme->control_btn_bg : theme->panel_bg);
+            if (w->page == WELCOME_LANG) {
+                draw_text_centered(x + rw / 2, y + 15, 0.62f, i == w->cursor ? theme->accent : theme->text_primary,
+                                   i == 0 ? "Español" : "English");
+                continue;
+            }
+            static const char* const names[MENU_ITEMS] = { "Local", "SoundCloud", "Servidor", "Bandcamp" };
+            welcome_icon(i, x + 21, y + 19, theme);
+            draw_text(x + 44, y + 3, 0.48f, theme->text_primary, names[i]);
+            draw_text_fit(x + 44, y + 21, 0.38f, w->ready[i] ? theme->accent : theme->text_muted, w->detail[i], rw - 74);
+            if (w->ready[i]) icon_check(x + rw - 18, y + 19, 13, theme->accent);
+        }
+    }
+
+    // Atrás / Escanear / Siguiente
+    for (int k = 0; k < 3; k++) {
+        static const float bx[3] = { WELCOME_BACK_X, WELCOME_SCAN_X, WELCOME_NEXT_X };
+        static const float bw[3] = { WELCOME_BACK_W, WELCOME_SCAN_W, WELCOME_NEXT_W };
+        if (k == 1 && w->page != WELCOME_MUSIC) continue;
+        bool on = touch_down && touch_x >= bx[k] && touch_x <= bx[k] + bw[k] && touch_y >= WELCOME_BTN_Y;
+        fill_round_rect(bx[k], WELCOME_BTN_Y, bw[k], WELCOME_BTN_H, 8, 0.5f,
+                        on ? theme->accent_active : k == 2 ? theme->accent : theme->control_btn_bg);
+        const char* lbl = k == 0 ? (w->page == 0 ? "B Omitir" : "B Atrás") : k == 1 ? "X Escanear QR"
+                                 : w->page == WELCOME_READY ? "A Empezar" : "A Siguiente";
+        draw_text_centered_z(bx[k] + bw[k] / 2, WELCOME_BTN_Y + 4, 0.6f, 0.42f, k == 2 ? white : theme->text_primary, lbl);
+    }
 }
 
 void gfx_frame_end(void) {
