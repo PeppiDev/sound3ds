@@ -169,7 +169,7 @@ The **microphone** button next to the search bar (or **Circle Pad up**) switches
 ### Background mode (beta)
 Your music keeps playing on the HOME Menu and inside games. **It's in beta**: it may fail, cut out or freeze the console, so save your game often. It works with many games, but not all of them.
 
-**You need** Luma3DS 12 or newer with these two options on (hold **SELECT** while turning the console on to open the Luma menu):
+**You need** Luma3DS 12 or newer with these two options on (hold **SELECT** while turning the console on to open the Luma menu, mark them with **(A)** and press **START** to save):
 - **Enable loading external FIRMs and modules**
 - **Enable game patching**
 
@@ -177,8 +177,10 @@ Keep both on or both off while you use it, never just one of them.
 
 **How to use it**
 1. In Local, open an album or playlist (up to 200 songs), press **(Y)** and choose **Use this list in background mode**. Each song is converted once to a light format and kept on the SD card (about 2.6 MB per minute). The console takes a while, but you can keep using the app; Sound3DS Share 1.3.0 can send the songs already converted.
-2. In **Settings → Playback**, turn on **Background mode** and pick what plays.
+2. In **Settings → Playback → Background mode**, tap **Start** and pick what plays: an album, a playlist or everything you've prepared.
 3. Press **HOME** and open a game.
+
+To stop it, press **SELECT + B** anywhere, or tap **Stop** in the same setting. After turning the console off, open Sound3DS and start it again.
 
 **Controls**, anywhere: **SELECT + A** pause, **SELECT + X** next, **SELECT + Y** previous, **SELECT + B** quit.
 

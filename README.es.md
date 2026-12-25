@@ -169,7 +169,7 @@ El botón del **micrófono**, junto a la barra de búsqueda (o el **analógico h
 ### Modo segundo plano (beta)
 Tu música sigue en el menú HOME y dentro de los juegos. **Está en beta**: puede fallar, cortarse o colgar la consola, así que guarda tu partida seguido. Funciona con muchos juegos, pero no con todos.
 
-**Necesitas** Luma3DS 12 o más nuevo con estas dos opciones activadas (mantén **SELECT** al encender la consola para abrir el menú de Luma):
+**Necesitas** Luma3DS 12 o más nuevo con estas dos opciones activadas (mantén **SELECT** al encender la consola para abrir el menú de Luma, márcalas con **(A)** y pulsa **START** para guardar):
 - **Enable loading external FIRMs and modules**
 - **Enable game patching**
 
@@ -177,8 +177,10 @@ Deja las dos activadas o las dos desactivadas mientras lo uses, nunca una sola.
 
 **Cómo se usa**
 1. En Local, abre un álbum o playlist (hasta 200 canciones), pulsa **(Y)** y elige **Usar esta lista en segundo plano**. Cada canción se convierte una sola vez a un formato liviano que queda en la SD (unos 2,6 MB por minuto). La consola tarda un rato, pero puedes seguir usando la app; Sound3DS Share 1.3.0 puede enviarlas ya convertidas.
-2. En **Configuración → Reproducción**, activa **Segundo plano** y elige qué suena.
+2. En **Configuración → Reproducción → Segundo plano**, toca **Iniciar** y elige qué suena: un álbum, una playlist o todo lo que hayas preparado.
 3. Pulsa **HOME** y abre un juego.
+
+Para detenerlo, pulsa **SELECT + B** en cualquier parte, o toca **Detener** en la misma opción. Después de apagar la consola, abre Sound3DS e inícialo de nuevo.
 
 **Controles**, en cualquier parte: **SELECT + A** pausa, **SELECT + X** siguiente, **SELECT + Y** anterior, **SELECT + B** salir.
 
