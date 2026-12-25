@@ -13,12 +13,12 @@
 
 #define SETTINGS_PATH "sdmc:/3ds/sound3ds/settings.ini"
 
-Settings g_settings = { LANG_EN, false, REPEAT_OFF, false, LID_KEYS_TAP, 0, false, VIZ_THEME, false, GAME_CUBE, 1, false, false };   // inglés por defecto (sin settings.ini)
+Settings g_settings = { LANG_EN, false, REPEAT_OFF, false, LID_KEYS_TAP, 0, false, VIZ_THEME, false, GAME_CUBE, 1, false, false, false };   // inglés por defecto (sin settings.ini)
 
 void settings_load(void) {
     FILE* f = fopen(SETTINGS_PATH, "r");
     if (f) {
-        g_settings.welcomed = true;   // hay configuración de antes: no es la primera vez
+        g_settings.existed = true;
         char line[64];
         while (fgets(line, sizeof(line), f)) {
             int v;

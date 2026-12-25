@@ -27,7 +27,8 @@ typedef struct {
     bool local_viz;     // en Local, arriba: el reproductor con visualizador en vez de las carátulas
     int game;           // minijuego que abre el botón del mando (GAME_*)
     int rh_level;       // dificultad de Ritmo y Salto (ChartLevel)
-    bool welcomed;      // ya pasó por la bienvenida (o la app se usaba desde antes)
+    bool welcomed;      // ya pasó por la bienvenida (sale una vez, también a quien actualiza)
+    bool existed;       // había settings.ini al abrir: la app se usaba desde antes (no se guarda)
     bool bg_warned;     // no volver a mostrar el aviso de beta del segundo plano
 } Settings;
 

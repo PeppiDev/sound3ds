@@ -1749,10 +1749,10 @@ static void handle_welcome_event(const UIEvent* ev) {
     }
 }
 
-// Primera vez: partir con el idioma de la consola
+// Una vez para todos. Si no hay configuración de antes, parte con el idioma de la consola
 static void welcome_first_start(void) {
     if (g_settings.welcomed) return;
-    if (R_SUCCEEDED(cfguInit())) {
+    if (!g_settings.existed && R_SUCCEEDED(cfguInit())) {
         u8 lang = CFG_LANGUAGE_EN;
         if (R_SUCCEEDED(CFGU_GetSystemLanguage(&lang))) g_settings.lang = lang == CFG_LANGUAGE_ES ? LANG_ES : LANG_EN;
         cfguExit();
