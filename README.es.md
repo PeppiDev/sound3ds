@@ -40,16 +40,22 @@ En la consola abre **FBI → Remote Install → Scan QR Code** y escanea el cód
    - **Modern Glow**: Estética cyberpunk/minimalista en modo oscuro con acentos violeta/neón y barras continuas con antialiasing.
    - **Y2K Classic Tunes**: Estilo reproductores de los años 2000 (iTunes clásico / Winamp), con fondo de aluminio cepillado, visor estilo LCD retro fósforo verde y analizador de espectro con segmentos LED discretos (Verde/Amarillo/Rojo).
    - **Midnight** (negro puro), **Sakura** (rosa claro), **Ocean**, **Synthwave** y **Pocket LCD** (los cuatro verdes de la pantalla de una consola de bolsillo).
-   - Un visualizador de espectro reactivo, un cubo mascota que baila con la música, el minijuego *Cubo vs. Ruido* y el LED de notificación en arcoíris mientras suena música.
-8. **Por dentro** (pensado para Old 3DS / 2DS):
+   - **Cinco visualizadores** (Barras, Espejo, Onda, Neón y Jardín), un cubo mascota que baila con la música, **cuatro minijuegos** (dos van al ritmo de tu canción) y el LED de notificación en arcoíris mientras suena música.
+8. **Letras sincronizadas** en Local (estilo karaoke), desde archivos `.lrc` o guardadas en la canción.
+9. **Ecualizador** con preajustes y **volumen parejo entre canciones**, para todas las fuentes de música.
+10. **Modo segundo plano (beta)**: tu música sigue en el menú HOME y dentro de los juegos. Necesita Luma3DS; mira [Modo segundo plano](#modo-segundo-plano-beta).
+11. **Por dentro** (pensado para Old 3DS / 2DS):
    - Decodificación en la consola: MP3 con `minimp3`, AAC con Helix AAC (punto fijo) y FLAC con `dr_flac` en el segundo núcleo de la CPU.
    - Audio por **NDSP** (preferido, sin cortes y con pausa real; necesita `sdmc:/3ds/dspfirm.cdc`, que se obtiene con [DSP1](https://github.com/zoogie/DSP1)) con respaldo automático por **CSND**. La pantalla de arriba muestra el backend y la carga del decodificador.
    - Audio, red, biblioteca y carátulas corren en sus propios hilos, así que la interfaz nunca se traba y cada transferencia se puede cancelar.
-   - FFT entera de 128 puntos (<0,04 ms por cuadro) para el visualizador de 16 bandas.
+   - FFT de 1024 puntos sobre lo que se oye en ese momento, para el visualizador de 32 bandas.
 
 ---
 
 ## 🎮 Controles
+
+### Primer inicio
+La primera vez que la abres, una bienvenida corta te deja elegir idioma y tema, y explica de dónde puede salir tu música y cómo conectar cada servicio. Se omite con **(B)** y se puede volver a ver en **Configuración → Pantalla**.
 
 ### Menú principal
 - **Pantalla superior**: la mascota, un cubo con ojitos cuadrados que reacciona a lo que haces (y se duerme si no haces nada).
@@ -72,29 +78,46 @@ En la consola abre **FBI → Remote Install → Scan QR Code** y escanea el cód
 - **(B)**: volver al menú
 - **(L) / (R)**: pista anterior / siguiente
 - **(ZL) / (ZR)** (New 3DS y New 2DS XL): pestaña anterior / siguiente de la cuenta
-- **(Y)**: descargar la canción enfocada (SoundCloud y tu servidor); en Local, agregarla a una playlist
+- **(Y)**: descargar la canción enfocada (SoundCloud y tu servidor); en Local, el menú de la canción (playlists, segundo plano y borrar)
 - **(X)**: marcar como favorita la canción que suena (estrella)
 - **(SELECT)**: pasar al siguiente tema
 - **(START)**: salir
+- **Analógico** (Local): **arriba** muestra la letra, **abajo** cambia las carátulas por el reproductor con su visualizador
 - **Volumen**: deslizador físico de la consola
 
 ### Configuración
-El botón del **engranaje** (en el menú, junto a la paleta, y en el reproductor, junto al de descarga) abre la configuración:
+El botón del **engranaje** (en el menú, junto a la paleta, y en el reproductor, junto al de descarga) abre la configuración, con cuatro pestañas (se tocan o se cambian con **(L) / (R)**).
+
+**General**
 - **Idioma**: inglés (por defecto) o español.
 - **LED RGB al reproducir**: el LED de notificación (el de StreetPass) brilla en arcoíris mientras suena música. Funciona en todos los modelos de la familia 3DS.
-- **L/R con la tapa cerrada**: **Toque** (1 toque pausa, 2 toques cambian de canción), **Mantener** (mantener L o R 1 segundo cambia de canción y L+R juntos pausa, para que no se aprieten en el bolsillo) , **Buscar** (como Toque, y además dejar R o L apretado adelanta o retrocede a saltos de 10 segundos hasta soltarlo) o **Apagados**.
+- **L/R con la tapa cerrada**: **Toque** (1 toque pausa, 2 toques cambian de canción), **Mantener** (mantener L o R 1 segundo cambia de canción y L+R juntos pausa, para que no se aprieten en el bolsillo), **Buscar** (como Toque, y además dejar R o L apretado adelanta o retrocede a saltos de 10 segundos hasta soltarlo) o **Apagados**.
 - **Conexiones**: tu cuenta de SoundCloud, tu servidor y tu cuenta de Bandcamp, cada una con el botón **Desconectar** (borra la sesión de la SD).
 - **Recibir desde el PC**: abre la cámara para escanear el QR de Sound3DS Share (canciones o la cuenta).
 
+**Reproducción**
+- **Temporizador para dormir**: 15, 30, 60 o 90 minutos, o **Fin** (al terminar la canción). El volumen baja de a poco al final y la música queda en pausa, también con la tapa cerrada.
+- **Ecualizador**: **Graves**, **Agudos**, **Voz**, **Rock** o **Parlante** (más fuerte y claro sin audífonos).
+- **Volumen parejo entre canciones**: lleva todas las canciones al mismo nivel sin distorsionar. Usa la etiqueta ReplayGain si la canción la tiene; si no, la consola la mide la primera vez que suena y lo recuerda.
+- **Segundo plano** y **Música de segundo plano**: mira [Modo segundo plano](#modo-segundo-plano-beta).
+
+**Pantalla**
+- **Tema**, **Visualizador** (el de cada tema, o el mismo para todos; Y2K Tunes y Pocket LCD conservan su visor LED), qué se ve **arriba en Local** y ver la bienvenida otra vez.
+
+**Juegos**
+- Qué minijuego abre el botón del mando, y la dificultad.
+
 Se navega tocando o con la cruceta y **(A)**; **(B)** o la **X** de arriba cierran. Los cambios se guardan en `sdmc:/3ds/sound3ds/settings.ini`.
 
-### Minijuego
-El botón del **mando** (junto a la paleta) cambia la pantalla de arriba entre el reproductor y *Cubo vs. Ruido*, sin cortar la música:
-- **Analógico**: mover el cubo y esquivar los bloques de ruido (salen más con los graves)
-- **(X)**: impulso rápido; mientras dura no te golpean
-- **(Y)**: onda expansiva que limpia el ruido cercano (se carga juntando 4 notas)
+### Minijuegos
+El botón del **mando** (junto a la paleta) cambia la pantalla de arriba entre el reproductor y un minijuego. Se elige cuál en **Configuración → Juegos**, donde también está la dificultad de Ritmo y Salto:
 
-Tienes tres vidas; al perder se muestran los puntos y el récord, y la partida vuelve a empezar sola. Si lo ocultas, se congela hasta que lo vuelvas a abrir.
+- **Cubo vs. Ruido** (el inicial): mueve el cubo con el **analógico** y esquiva los bloques de ruido (salen más con los graves). **(X)** es un impulso rápido, y mientras dura no te golpean; **(Y)** es una onda expansiva que limpia el ruido cercano (se carga juntando 4 notas). Tienes tres vidas.
+- **Ritmo**: las notas salen de los golpes de la canción que suena. Se tocan con **←**, **↑**, **(X)** y **(A)** (Fácil usa dos carriles). Combo, nota final y récord por canción. Si tus toques caen siempre un poco antes o después, el juego se ajusta solo de una canción a la siguiente.
+- **Salto**: el cubo corre y los obstáculos llegan con el ritmo; se saltan con **(A)**. También con tres dificultades y récord por canción.
+- **Rompediscos**: un rompebloques con el **analógico**; **(X)** lanza el disco. Los bloques laten con la música, romper uno justo en un golpe vale doble y algunos sueltan mejoras (barra ancha, tres discos, disco de fuego o una vida extra).
+
+*Cubo vs. Ruido* y *Rompediscos* no interrumpen la música. *Ritmo* y *Salto* empiezan la canción desde el principio en cada partida, se pausan con **(START)** y funcionan con cualquier canción menos las radios.
 
 ### En reposo
 Si cierras la tapa (o activas el interruptor de reposo de la 2DS) con música sonando, la app sigue reproduciendo con las pantallas apagadas. El sonido sale por los parlantes, o por los audífonos si están conectados. Por defecto, los controles son un toque de **(L)** o **(R)** para pausar/reanudar, doble toque de **(L)** para la anterior y doble toque de **(R)** para la siguiente (en Configuración se pueden cambiar a *Mantener* o desactivar); al abrirla todo vuelve a la normalidad. Sin música, la consola se suspende como siempre.
@@ -132,6 +155,38 @@ Para ver tus **likes, playlists y feed** en la consola:
 - **Playlists**: en Local, enfoca una canción y pulsa **(Y)** o el botón **lista +** de la fila de abajo. Elige **+ Nueva playlist…** (el nombre se escribe con el teclado de la consola) o una de tus playlists; las que ya tienen la canción llevan un ✓. Tus playlists aparecen en el cover flow después de Favoritos y suenan en su orden (aleatorio y repetir funcionan dentro de ellas).
 - Dentro de una playlist, el mismo botón permite quitar la canción, agregarla a otra playlist, renombrar la playlist o borrarla (las canciones siguen en la SD).
 - Las playlists solo guardan **referencias**: cada una es un archivo `.m3u` en `sdmc:/3ds/sound3ds/playlists/` con una ruta por línea, así que casi no ocupan espacio. También se pueden crear o editar en el PC; las canciones que ya no están en la SD se saltan. Hasta 32 playlists de 500 canciones.
+
+### Borrar canciones (Local)
+Enfoca una canción, pulsa **(Y)** y elige **Borrar la canción de la SD**. Pregunta antes, y también la saca de Favoritos y de tus playlists.
+
+### Letras (Local)
+El botón del **micrófono**, junto a la barra de búsqueda (o el **analógico hacia arriba**), cambia la lista por la letra de lo que suena. Si trae tiempos, resalta la línea que se canta y avanza sola; si no, se mueve con el lápiz, la cruceta o el analógico.
+
+- Se leen de un archivo `.lrc` con el mismo nombre junto a la canción (`Canción.mp3` y `Canción.lrc`), o de la letra guardada dentro del MP3 o FLAC.
+- Sound3DS Share 1.3.0 las envía con tu música y, si lo activas, busca las que falten en [LRCLIB](https://lrclib.net).
+- Si los tiempos no calzan, **− / +** arriba (o la cruceta a los lados) los corre de a 0,1 s, y se recuerda para esa canción.
+
+### Modo segundo plano (beta)
+Tu música sigue en el menú HOME y dentro de los juegos. **Está en beta**: puede fallar, cortarse o colgar la consola, así que guarda tu partida seguido. Funciona con muchos juegos, pero no con todos.
+
+**Necesitas** Luma3DS 12 o más nuevo con estas dos opciones activadas (mantén **SELECT** al encender la consola para abrir el menú de Luma):
+- **Enable loading external FIRMs and modules**
+- **Enable game patching**
+
+Deja las dos activadas o las dos desactivadas mientras lo uses, nunca una sola.
+
+**Cómo se usa**
+1. En Local, abre un álbum o playlist (hasta 200 canciones), pulsa **(Y)** y elige **Usar esta lista en segundo plano**. Cada canción se convierte una sola vez a un formato liviano que queda en la SD (unos 2,6 MB por minuto). La consola tarda un rato, pero puedes seguir usando la app; Sound3DS Share 1.3.0 puede enviarlas ya convertidas.
+2. En **Configuración → Reproducción**, activa **Segundo plano** y elige qué suena.
+3. Pulsa **HOME** y abre un juego.
+
+**Controles**, en cualquier parte: **SELECT + A** pausa, **SELECT + X** siguiente, **SELECT + Y** anterior, **SELECT + B** salir.
+
+- En 2DS y 3DS (no New), los juegos grandes como Smash Bros. reinician la consola al abrir y cerrar: la música se corta un momento y vuelve sola. También puede haber tirones cuando un juego carga.
+- El ecualizador y el volumen parejo no se aplican en este modo.
+- Mientras está activo, reproducir algo en Sound3DS ofrece detenerlo, para que no suenen los dos a la vez.
+- Para borrar las canciones convertidas, ve a **Configuración → Reproducción → Música de segundo plano**. Tus canciones originales no se tocan.
+- Probado solo en una Old 2DS. Si un juego no abre, detén el segundo plano; si sigue igual, desactiva las dos opciones de Luma y [abre un issue](https://github.com/PeppiDev/sound3ds/issues).
 
 ### Radios por internet
 Una línea con una dirección `http://` o `https://` en una playlist `.m3u` es una radio en vivo (Icecast/SHOUTcast, MP3 o AAC). Por ejemplo, guarda esto como `Newgrounds Radio.m3u`:
@@ -179,7 +234,7 @@ La tarjeta **Bandcamp** es para escuchar y descubrir, sin cuenta: **Buscar** (ca
   </a>
 </p>
 
-**[Sound3DS Share](https://github.com/PeppiDev/sound3ds-share)** es la app compañera para el PC (Windows o Linux). **Es necesaria para conectar tu cuenta de SoundCloud** (pasos en [Cuenta de SoundCloud](#cuenta-de-soundcloud)) y además sirve para **llenar el modo Local sin sacar la tarjeta SD**:
+**[Sound3DS Share](https://github.com/PeppiDev/sound3ds-share)** es la app compañera para el PC (Windows, Linux y, de forma experimental, macOS). **Es necesaria para conectar tu cuenta de SoundCloud** (pasos en [Cuenta de SoundCloud](#cuenta-de-soundcloud)) y además sirve para **llenar el modo Local sin sacar la tarjeta SD**:
 
 1. Abre **Sound3DS Share**, explora tus carpetas y elige canciones. Se agrupan por álbum con su carátula y etiquetas, y puedes corregir lo que falte (álbum, artista, número de pista, carátula) antes de enviar.
 2. Toca **Generar QR**.
@@ -231,7 +286,7 @@ Los binarios no se guardan en el repositorio; cada versión se publica en GitHub
 - El streaming soporta MP3 progresivo y HLS con AAC-LC en fMP4. Las pistas cifradas (DRM) de SoundCloud no se pueden reproducir.
 - Carga del decodificador AAC medida por un usuario en una Old 3DS real: estable en 12-13 % (la pantalla superior la muestra en porcentaje).
 - FLAC en una Old 2DS: 16-bit / 44,1 kHz y 24-bit / 96 kHz suenan bien (se decodifica en el segundo núcleo); 192 kHz no alcanza.
-- 0.9.0 (radios, sin pausas, repetir al instante, fuente y temas nuevos) probada en una Old 2DS.
+- 0.9.0 (radios, sin pausas, repetir al instante, fuente y temas nuevos) y 1.0.0 (segundo plano, letras, ecualizador, visualizadores y minijuegos) probadas en una Old 2DS.
 - La colección de la cuenta de Bandcamp es experimental y no apareció en nuestras pruebas.
 - El `client_id` de SoundCloud está fijo en el código y la verificación SSL está desactivada; se revisarán al evaluar proveedores.
 - La evaluación de migración a YouTube Music está en [`docs/YOUTUBE_MUSIC_EVALUATION.md`](docs/YOUTUBE_MUSIC_EVALUATION.md).
