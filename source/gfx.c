@@ -7,6 +7,7 @@
 #include "library.h"
 #include "local.h"
 #include "i18n.h"
+#include "dev.h"
 #include "ui_font_bcfnt.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -2990,12 +2991,17 @@ void gfx_render_menu_bottom(const MenuViewModel* menu, bool touch_down, int touc
 
 #define SET_ROW_X 14
 #define SET_ROW_W (SCREEN_BOT_W - 28)
-static const float s_set_row_y[SETTINGS_ROWS] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112, 158, 32, 122 };
-static const float s_set_row_h[SETTINGS_ROWS] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40, 28, 84, 62 };
+static const float s_set_row_y[] = { 32, 61, 90, 134, 197, 32, 73, 114, 143, 184, 32, 66, 112, 158, 32, 122, 32, 90 };
+static const float s_set_row_h[] = { 26, 26, 40, 59, 22, 38, 38, 26, 38, 38, 28, 40, 40, 28, 84, 62, 50, 50 };
 static int s_set_page = 0;   // página dibujada (los toques se resuelven contra ella)
 // Pestañas de la cabecera, entre el título y la X
+#ifdef SOUND3DS_DEV
+static const float s_set_tab_x[SETTINGS_PAGES] = { 40, 85, 156, 205, 242 };   // sin el título, para que quepa Dev
+static const float s_set_tab_w[SETTINGS_PAGES] = { 42, 68, 46, 34, 32 };
+#else
 static const float s_set_tab_x[SETTINGS_PAGES] = { 84, 128, 198, 246 };
 static const float s_set_tab_w[SETTINGS_PAGES] = { 42, 68, 46, 34 };
+#endif
 #define SET_TAB_Y 7
 #define SET_TAB_H 20
 
@@ -3090,7 +3096,9 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
     C2D_SceneBegin(s_gfx.bottomTarget);
 
     icon_gear(24, 17, 20, theme->accent, theme->bg_bottom);
+#ifndef SOUND3DS_DEV
     draw_text(40, 9, 0.50f, theme->text_primary, "Config");
+#endif
     // Cerrar (también con B)
     bool close_active = touch_down && touch_x >= SETTINGS_CLOSE_X && touch_x <= SETTINGS_CLOSE_X + SETTINGS_CLOSE_W &&
                         touch_y <= 32;
@@ -3102,7 +3110,7 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
 
     // Pestañas (también con L/R)
     s_set_page = SETTINGS_PAGE_OF(st->cursor);
-    static const char* const tabs[SETTINGS_PAGES] = { "General", "Reproducción", "Pantalla", "Juegos" };
+    static const char* const tabs[] = { "General", "Reproducción", "Pantalla", "Juegos", "Dev" };
     for (int i = 0; i < SETTINGS_PAGES; i++) {
         bool on = i == s_set_page;
         fill_round_rect(s_set_tab_x[i], SET_TAB_Y, s_set_tab_w[i], SET_TAB_H, 8, 0.55f,
@@ -3118,6 +3126,24 @@ void gfx_render_settings_bottom(const SettingsViewModel* st, bool touch_down, in
         if (focused) fill_round_rect(SET_ROW_X - 2, y - 2, SET_ROW_W + 4, h + 4, 9, 0.48f, theme->accent);
         fill_round_rect(SET_ROW_X, y, SET_ROW_W, h, 7, 0.5f, pressed == i ? theme->control_btn_bg : theme->panel_bg);
     }
+
+#ifdef SOUND3DS_DEV
+    if (s_set_page == 4) {
+        float y = s_set_row_y[SETTINGS_ROW_DEVSEND];
+        draw_text(SET_ROW_X + 12, y + 7, 0.45f, theme->text_primary, "Enviar registros al PC");
+        draw_text_fit(SET_ROW_X + 12, y + 28, 0.38f, theme->accent, dev_send_status(), SET_ROW_W - 24);
+        y = s_set_row_y[SETTINGS_ROW_DEVINDEX];
+        draw_text(SET_ROW_X + 12, y + 7, 0.45f, theme->text_primary, "Leer la biblioteca desde cero");
+        draw_text_fit(SET_ROW_X + 12, y + 28, 0.38f, st->dev_reindex ? theme->accent : theme->text_muted,
+                      st->dev_reindex ? "Listo: cierra la app con START y ábrela" : "Repite la primera vez; no toca tu música", SET_ROW_W - 24);
+        char info[64];
+        snprintf(info, sizeof(info), "Versión de prueba %s", dev_name());
+        draw_text_centered(SCREEN_BOT_W / 2.0f, 156, 0.38f, theme->text_secondary, info);
+        draw_text_centered(SCREEN_BOT_W / 2.0f, 224, 0.34f, theme->text_muted,
+                           "Toca una opción o usa la cruceta y A - L/R: página - B: volver");
+        return;
+    }
+#endif
 
     if (s_set_page == 3) {
         float gy = s_set_row_y[SETTINGS_ROW_GAME];

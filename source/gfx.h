@@ -258,8 +258,14 @@ typedef struct {
 // ecualizador, volumen normalizado y modo segundo plano (beta). Pantalla: tema, diseño
 // del visualizador y qué se ve arriba en Local. Juegos: cuál abre el botón del mando y su
 // dificultad.
+// Las compilaciones de prueba agregan una quinta, Dev (dev.h).
+#ifdef SOUND3DS_DEV
+#define SETTINGS_ROWS 18
+#define SETTINGS_PAGES 5
+#else
 #define SETTINGS_ROWS 16
 #define SETTINGS_PAGES 4
+#endif
 #define SETTINGS_ROW_SLEEP 5
 #define SETTINGS_ROW_EQ 6
 #define SETTINGS_ROW_NORM 7
@@ -271,9 +277,11 @@ typedef struct {
 #define SETTINGS_ROW_WELCOME 13   // en Pantalla, al final
 #define SETTINGS_ROW_GAME 14
 #define SETTINGS_ROW_RHLEVEL 15
-#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_GAME ? 3 : (row) >= SETTINGS_ROW_THEME ? 2 : (row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
-#define SETTINGS_PAGE_FIRST(page) ((page) == 3 ? SETTINGS_ROW_GAME : (page) == 2 ? SETTINGS_ROW_THEME : (page) == 1 ? SETTINGS_ROW_SLEEP : 0)
-#define SETTINGS_PAGE_LAST(page) ((page) == 3 ? SETTINGS_ROWS - 1 : (page) == 2 ? SETTINGS_ROW_GAME - 1 : (page) == 1 ? SETTINGS_ROW_THEME - 1 : SETTINGS_ROW_SLEEP - 1)
+#define SETTINGS_ROW_DEVSEND 16
+#define SETTINGS_ROW_DEVINDEX 17
+#define SETTINGS_PAGE_OF(row) ((row) >= SETTINGS_ROW_DEVSEND ? 4 : (row) >= SETTINGS_ROW_GAME ? 3 : (row) >= SETTINGS_ROW_THEME ? 2 : (row) >= SETTINGS_ROW_SLEEP ? 1 : 0)
+#define SETTINGS_PAGE_FIRST(page) ((page) == 4 ? SETTINGS_ROW_DEVSEND : (page) == 3 ? SETTINGS_ROW_GAME : (page) == 2 ? SETTINGS_ROW_THEME : (page) == 1 ? SETTINGS_ROW_SLEEP : 0)
+#define SETTINGS_PAGE_LAST(page) ((page) == 4 ? SETTINGS_ROWS - 1 : (page) == 3 ? SETTINGS_ROW_DEVSEND - 1 : (page) == 2 ? SETTINGS_ROW_GAME - 1 : (page) == 1 ? SETTINGS_ROW_THEME - 1 : SETTINGS_ROW_SLEEP - 1)
 // Temporizador para dormir: opciones en pantalla
 #define SLEEP_OPTS 6      // no, 15, 30, 60, 90 min, al terminar la canción
 #define SLEEP_OPT_END 5
@@ -306,6 +314,9 @@ typedef struct {
 #define SCAN_BACK_W     112
 typedef struct {
     int cursor;          // fila enfocada con la cruceta
+#ifdef SOUND3DS_DEV
+    bool dev_reindex;    // el próximo inicio lee la biblioteca desde cero
+#endif
     bool lang_en;
     bool led_rgb;
     char account[64];    // cuenta de SoundCloud conectada (vacío si no hay)

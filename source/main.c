@@ -15,6 +15,7 @@
 #include "local.h"
 #include "loudness.h"
 #include "debuglog.h"
+#include "dev.h"
 #include "game.h"
 #include "library.h"
 #include "settings.h"
@@ -2229,6 +2230,13 @@ static void handle_settings_event(const UIEvent* ev) {
             } else if (row == SETTINGS_ROW_RECEIVE) {
                 open_scan();
             }
+#ifdef SOUND3DS_DEV
+            else if (row == SETTINGS_ROW_DEVSEND) dev_send();
+            else if (row == SETTINGS_ROW_DEVINDEX) {
+                dev_reindex();
+                vm->dev_reindex = dev_reindex_set();
+            }
+#endif
             break;
         }
         default: break;
@@ -4397,6 +4405,9 @@ static void update_mascot(u64 last_input, const uint8_t bands[16]) {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef SOUND3DS_DEV
+    dev_before_log();
+#endif
     dlog_init();
     dlog("inicio");
     settings_load();
@@ -4509,6 +4520,11 @@ int main(int argc, char* argv[]) {
     bool hold_done = false;
 
     while (aptMainLoop()) {
+#ifdef SOUND3DS_DEV
+        dev_tick();
+        dev_frame(s_lid_closed ? NULL : s_settings_open ? "config" : s_mode != MODE_LOCAL ? "otros modos"
+                  : s_scan_thread ? "local leyendo" : "local");
+#endif
         hidScanInput();
         u32 kDown = hidKeysDown();
         u32 kHeld = hidKeysHeld();
@@ -4984,6 +5000,9 @@ int main(int argc, char* argv[]) {
         threadFree(s_scan_thread);
         s_scan_thread = NULL;
     }
+#ifdef SOUND3DS_DEV
+    dev_exit();
+#endif
     dlog("salida: red");
     account_exit();
     network_exit();
