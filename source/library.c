@@ -20,21 +20,22 @@ typedef enum { COVER_PENDING = 0, COVER_READY, COVER_FAILED } CoverState;
 
 typedef struct {
     LibAlbum info;
-    // Pista de la que se toma la carátula (copia: la biblioteca no depende del arreglo de pistas)
-    LocalTrack art;
-    volatile CoverState state;
+    LocalTrack art;         // pista de la que se toma la carátula (copia)
+    u32 cover_key;          // igual mientras la carátula sea la misma, aunque cambie la lista
+    CoverState state;
     u16* pixels;            // COVER_PIXELS en mosaico, NULL si no está en memoria
 } Album;
 
-static Album s_albums[LIB_MAX_ALBUMS];
+// Con s_lock: el hilo de carátulas sigue vivo cuando la lista se reemplaza
+static Album* s_albums = NULL;
 static int s_album_count = 0;
-static int s_track_album[LOCAL_MAX_TRACKS];
+static int s_resident = 0;            // carátulas en memoria
+static u32 s_generation = 0;
+static u16* s_track_album = NULL;     // solo del hilo principal
 static int s_track_count = 0;
 static volatile int s_focus = 0;
-static u32 s_generation = 0;
 
-static LightLock s_lock;
-static bool s_lock_ready = false;
+static LightLock s_lock = 1;          // 1 = libre (LightLock_Init)
 static Thread s_thread = NULL;
 static volatile bool s_stop = false;
 
@@ -165,12 +166,18 @@ static void make_generic_cover(uint8_t* rgb, const char* name) {
 // Caché en la SD
 // ---------------------------------------------------------------------------
 
-static void cache_path(const LocalTrack* t, char* out, size_t out_sz) {
+static u32 text_hash(const char* p) {
     u32 h = 2166136261u;
-    for (const char* p = t->path; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-    h ^= t->file_size * 2654435761u;
-    h ^= t->cover_len * 40503u;
-    snprintf(out, out_sz, COVER_DIR "/%08lx.c565", (unsigned long)h);
+    while (*p) h = (h ^ (uint8_t)*p++) * 16777619u;
+    return h;
+}
+
+static u32 cache_key(const LocalTrack* t) {
+    return text_hash(t->path) ^ t->file_size * 2654435761u ^ t->cover_len * 40503u;
+}
+
+static void cache_path(const LocalTrack* t, char* out, size_t out_sz) {
+    snprintf(out, out_sz, COVER_DIR "/%08lx.c565", (unsigned long)cache_key(t));
 }
 
 static bool cache_load(const LocalTrack* t, u16* out) {
@@ -200,7 +207,7 @@ static void cache_save(const LocalTrack* t, const u16* px) {
 // ---------------------------------------------------------------------------
 
 // Prepara la carátula del álbum en `out`. false si no se pudo (queda la genérica).
-static bool load_cover(Album* a, u16* out, uint8_t* rgb) {
+static bool load_cover(const Album* a, u16* out, uint8_t* rgb) {
     if (a->info.is_soundcloud || a->info.is_server) {
         if (a->info.is_soundcloud) make_soundcloud_cover(rgb);
         else make_server_cover(rgb);
@@ -230,13 +237,7 @@ static bool load_cover(Album* a, u16* out, uint8_t* rgb) {
     return true;
 }
 
-static int resident_count(void) {
-    int n = 0;
-    for (int i = 0; i < s_album_count; i++) n += s_albums[i].pixels != NULL;
-    return n;
-}
-
-// Libera la carátula más lejana al foco para no pasar de MAX_RESIDENT
+// Libera la carátula más lejana al foco para no pasar de MAX_RESIDENT (con s_lock)
 static void evict_far(int focus) {
     int far = -1, far_d = -1;
     for (int i = 0; i < s_album_count; i++) {
@@ -245,49 +246,171 @@ static void evict_far(int focus) {
         if (d > far_d) { far_d = d; far = i; }
     }
     if (far < 0 || far_d <= 6) return;
-    LightLock_Lock(&s_lock);
     free(s_albums[far].pixels);
     s_albums[far].pixels = NULL;
     s_albums[far].state = COVER_PENDING;
-    LightLock_Unlock(&s_lock);
+    s_resident--;
 }
 
 static void cover_worker(void* arg) {
     uint8_t* rgb = (uint8_t*)malloc(COVER_PIXELS * 3);
     if (!rgb) return;
     while (!s_stop) {
-        int focus = s_focus;
+        if (local_scan_finishing()) {   // la SD, primero para lo poco que falta de la lista
+            svcSleepThread(20 * 1000 * 1000LL);
+            continue;
+        }
         // Pendiente más cercano al foco (alternando a ambos lados)
+        Album job;
         int pick = -1;
+        LightLock_Lock(&s_lock);
+        int focus = s_focus;
+        u32 generation = s_generation;
         for (int d = 0; d < s_album_count && pick < 0; d++) {
             if (d > MAX_RESIDENT / 2 - 2) break;   // fuera de la ventana: no cargar todavía
             int c[2] = { focus + d, focus - d };
             for (int k = 0; k < 2; k++)
                 if (c[k] >= 0 && c[k] < s_album_count && s_albums[c[k]].state == COVER_PENDING) { pick = c[k]; break; }
         }
+        if (pick >= 0) {
+            job = s_albums[pick];
+            if (s_resident >= MAX_RESIDENT) evict_far(focus);
+        }
+        LightLock_Unlock(&s_lock);
         if (pick < 0) {
             svcSleepThread(60 * 1000 * 1000LL);
             continue;
         }
-        if (resident_count() >= MAX_RESIDENT) evict_far(focus);
 
         u16* px = (u16*)malloc(COVER_BYTES);
         if (!px) { svcSleepThread(200 * 1000 * 1000LL); continue; }
-        bool ok = load_cover(&s_albums[pick], px, rgb);
+        bool ok = load_cover(&job, px, rgb);
         LightLock_Lock(&s_lock);
-        if (ok) {
-            s_albums[pick].pixels = px;
-            s_albums[pick].state = COVER_READY;
-        } else {
-            free(px);
-            s_albums[pick].state = COVER_FAILED;
+        if (generation != s_generation) {   // la lista cambió mientras tanto: ¿dónde quedó?
+            pick = -1;
+            for (int i = 0; i < s_album_count && pick < 0; i++)
+                if (s_albums[i].cover_key == job.cover_key) pick = i;
+        }
+        if (pick >= 0 && s_albums[pick].state == COVER_PENDING) {
+            s_albums[pick].state = ok ? COVER_READY : COVER_FAILED;
+            if (ok) {
+                s_albums[pick].pixels = px;
+                s_resident++;
+                px = NULL;
+            }
         }
         LightLock_Unlock(&s_lock);
+        free(px);
     }
     free(rgb);
 }
 
-static void stop_thread(void) {
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+
+static bool same_album(const LocalTrack* a, const LocalTrack* b) {
+    return a->album == b->album || strcasecmp(a->album, b->album) == 0;
+}
+
+static u32 cover_key(const Album* a) {
+    if (a->info.is_soundcloud) return 1;
+    if (a->info.is_server) return 2;
+    return a->info.has_art ? cache_key(&a->art) : text_hash(a->info.name) ^ 0x5A5A5A5Au;
+}
+
+typedef struct { u32 key; u16* pixels; } Kept;
+
+static int cmp_kept(const void* a, const void* b) {
+    u32 x = ((const Kept*)a)->key, y = ((const Kept*)b)->key;
+    return x < y ? -1 : x > y;
+}
+
+void library_build(const LocalTrack* tracks, int count) {
+    int n = 0;
+    for (int i = 0; i < count; i++) n += i == 0 || !same_album(&tracks[i - 1], &tracks[i]);
+    Album* albums = (Album*)calloc((size_t)(n > 0 ? n : 1), sizeof(Album));
+    u16* track_album = (u16*)malloc((size_t)(count > 0 ? count : 1) * sizeof(u16));
+    if (!albums || !track_album) {
+        free(albums);
+        free(track_album);
+        albums = NULL;
+        track_album = NULL;
+        n = count = 0;
+    }
+
+    Album* a = NULL;
+    for (int i = 0; i < count; i++) {
+        const LocalTrack* t = &tracks[i];
+        if (i == 0 || !same_album(&tracks[i - 1], t)) {
+            a = a ? a + 1 : albums;
+            a->info.name = t->album[0] ? t->album : "Sin álbum";
+            a->info.is_unknown = t->album[0] == '\0';
+            a->info.is_soundcloud = strcasecmp(t->album, LOCAL_SC_ALBUM) == 0;
+            a->info.is_server = is_server_single(t);
+            a->info.first = i;
+            a->info.artist = t->album_artist[0] ? t->album_artist : t->artist;
+        } else if (!t->album_artist[0] && a->info.artist != t->artist && !a->info.is_soundcloud &&
+                   strcasecmp(a->info.artist, t->artist) != 0) {
+            a->info.artist = "Varios artistas";
+        }
+        a->info.count++;
+        if (!a->info.has_art && t->cover_len > 0) {
+            a->info.has_art = true;
+            a->art = *t;
+        }
+        track_album[i] = (u16)(a - albums);
+    }
+    for (int i = 0; i < n; i++) {
+        LibAlbum* l = &albums[i].info;
+        if (l->is_soundcloud || l->is_server) l->artist = "Descargas";
+        if (l->is_unknown) l->artist = "Varios artistas";
+        albums[i].cover_key = cover_key(&albums[i]);
+    }
+
+    // Cambio de lista: pasan las carátulas que siguen sirviendo
+    static Kept kept[MAX_RESIDENT + 1];
+    int nkept = 0;
+    LightLock_Lock(&s_lock);
+    for (int i = 0; i < s_album_count; i++) {
+        if (!s_albums[i].pixels) continue;
+        if (nkept <= MAX_RESIDENT) kept[nkept++] = (Kept){ s_albums[i].cover_key, s_albums[i].pixels };
+        else free(s_albums[i].pixels);
+    }
+    qsort(kept, (size_t)nkept, sizeof(Kept), cmp_kept);
+    s_resident = 0;
+    for (int i = 0; i < n && nkept > 0; i++) {
+        Kept want = { albums[i].cover_key, NULL };
+        Kept* k = (Kept*)bsearch(&want, kept, (size_t)nkept, sizeof(Kept), cmp_kept);
+        if (!k || !k->pixels) continue;
+        albums[i].pixels = k->pixels;
+        albums[i].state = COVER_READY;
+        k->pixels = NULL;
+        s_resident++;
+    }
+    Album* old = s_albums;
+    s_albums = albums;
+    s_album_count = n;
+    s_generation++;
+    s_focus = 0;
+    LightLock_Unlock(&s_lock);
+    for (int i = 0; i < nkept; i++) free(kept[i].pixels);
+    free(old);
+    free(s_track_album);
+    s_track_album = track_album;
+    s_track_count = count;
+
+    if (n > 0 && !s_thread) {
+        mkdir("sdmc:/3ds", 0777);
+        mkdir("sdmc:/3ds/sound3ds", 0777);
+        mkdir(COVER_DIR, 0777);
+        // Prioridad mínima: el audio y la red siempre van antes
+        s_thread = threadCreate(cover_worker, NULL, 32 * 1024, 0x3F, -2, false);
+    }
+    dlog("biblioteca: %d pistas, %d álbumes, %d carátulas conservadas", count, n, s_resident);
+}
+
+void library_exit(void) {
     s_stop = true;
     if (s_thread) {
         threadJoin(s_thread, U64_MAX);
@@ -295,76 +418,35 @@ static void stop_thread(void) {
         s_thread = NULL;
     }
     s_stop = false;
+    for (int i = 0; i < s_album_count; i++) free(s_albums[i].pixels);
+    free(s_albums);
+    free(s_track_album);
+    s_albums = NULL;
+    s_track_album = NULL;
+    s_album_count = s_track_count = s_resident = 0;
 }
 
-static void free_covers(void) {
-    for (int i = 0; i < s_album_count; i++) {
-        free(s_albums[i].pixels);
-        s_albums[i].pixels = NULL;
-    }
+u32 library_cover_key(int album) {
+    return album >= 0 && album < s_album_count ? s_albums[album].cover_key : 0;
 }
 
-// ---------------------------------------------------------------------------
-// API
-// ---------------------------------------------------------------------------
-
-void library_build(const LocalTrack* tracks, int count) {
-    if (!s_lock_ready) {
-        LightLock_Init(&s_lock);
-        s_lock_ready = true;
+bool library_track_updated(int track_idx, const LocalTrack* t) {
+    if (track_idx < 0 || track_idx >= s_track_count || t->cover_len == 0) return false;
+    Album* a = &s_albums[s_track_album[track_idx]];
+    if (a->info.has_art) return false;
+    LightLock_Lock(&s_lock);
+    a->info.has_art = true;
+    a->art = *t;
+    a->cover_key = cover_key(a);
+    if (a->pixels) {
+        free(a->pixels);
+        a->pixels = NULL;
+        s_resident--;
     }
-    stop_thread();
-    free_covers();
-    s_album_count = 0;
-    s_track_count = count < LOCAL_MAX_TRACKS ? count : LOCAL_MAX_TRACKS;
-    s_generation++;
-    s_focus = 0;
-
-    for (int i = 0; i < count && i < LOCAL_MAX_TRACKS; i++) {
-        const LocalTrack* t = &tracks[i];
-        Album* a = s_album_count > 0 ? &s_albums[s_album_count - 1] : NULL;
-        bool same = a && strcasecmp(a->info.name, t->album[0] ? t->album : "Sin álbum") == 0 &&
-                    a->info.is_unknown == (t->album[0] == '\0');
-        if (!same) {
-            a = &s_albums[s_album_count++];
-            memset(a, 0, sizeof(*a));
-            snprintf(a->info.name, sizeof(a->info.name), "%s", t->album[0] ? t->album : "Sin álbum");
-            a->info.is_unknown = t->album[0] == '\0';
-            a->info.is_soundcloud = strcasecmp(t->album, LOCAL_SC_ALBUM) == 0;
-            a->info.is_server = is_server_single(t);
-            a->info.first = i;
-            snprintf(a->info.artist, sizeof(a->info.artist), "%s", t->album_artist[0] ? t->album_artist : t->artist);
-        } else if (!t->album_artist[0] && strcasecmp(a->info.artist, t->artist) != 0 && !a->info.is_soundcloud) {
-            snprintf(a->info.artist, sizeof(a->info.artist), "Varios artistas");
-        }
-        a->info.count++;
-        if (!a->info.has_art && t->cover_len > 0) {
-            a->info.has_art = true;
-            a->art = *t;
-        }
-        s_track_album[i] = s_album_count - 1;
-    }
-    for (int i = 0; i < s_album_count; i++) {
-        if (s_albums[i].info.is_soundcloud || s_albums[i].info.is_server) snprintf(s_albums[i].info.artist, sizeof(s_albums[i].info.artist), "Descargas");
-        if (s_albums[i].info.is_unknown) snprintf(s_albums[i].info.artist, sizeof(s_albums[i].info.artist), "Varios artistas");
-    }
-
-    mkdir("sdmc:/3ds", 0777);
-    mkdir("sdmc:/3ds/sound3ds", 0777);
-    mkdir(COVER_DIR, 0777);
-
-    if (s_album_count > 0) {
-        // Prioridad mínima: el audio y la red siempre van antes
-        s_thread = threadCreate(cover_worker, NULL, 32 * 1024, 0x3F, -2, false);
-    }
-    dlog("biblioteca: %d pistas, %d álbumes", count, s_album_count);
-}
-
-void library_exit(void) {
-    stop_thread();
-    free_covers();
-    s_album_count = 0;
-    s_track_count = 0;
+    a->state = COVER_PENDING;
+    s_generation++;    // si se estaba cargando la anterior, ya no sirve
+    LightLock_Unlock(&s_lock);
+    return true;
 }
 
 int library_album_count(void) {
@@ -389,7 +471,7 @@ u32 library_generation(void) {
 }
 
 bool library_copy_cover(int album, u16* dst) {
-    if (album < 0 || album >= s_album_count || !s_lock_ready) return false;
+    if (album < 0 || album >= s_album_count) return false;
     bool ok = false;
     LightLock_Lock(&s_lock);
     if (s_albums[album].state == COVER_READY && s_albums[album].pixels) {

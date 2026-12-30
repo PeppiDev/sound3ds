@@ -64,7 +64,7 @@ La primera vez que la abres, una bienvenida corta te deja elegir idioma y tema, 
 ### Reproductor (SoundCloud y Local)
 - **Pantalla superior**: carátula, título, artista, tiempo, ecualizador y la mascota pequeña.
 - **Barra de búsqueda**: en SoundCloud busca; en Local filtra tus canciones (vacío = todas).
-- **Lista**: resultados de SoundCloud de a 50 (las listas de la cuenta piden más al llegar al final) y hasta 2000 canciones en Local, en páginas de 5.
+- **Lista**: resultados de SoundCloud de a 50 (las listas de la cuenta piden más al llegar al final) y hasta 10.000 canciones en Local, en páginas de 5.
 - **Pestañas de la cuenta** (con la cuenta conectada): **Buscar · Likes · Playlists · Feed**, bajo la barra de búsqueda. Tocar la pestaña activa o el título recarga la lista.
 - **Barra de progreso**: arrastra y suelta para saltar.
 - **Transporte**: aleatorio, anterior, reproducir/pausa, siguiente y repetir (no → toda la lista → esta canción). El aleatorio mezcla la lista desde la que estás escuchando (un álbum, una playlist, tus Likes…) sin repetir canciones hasta que suenen todas.

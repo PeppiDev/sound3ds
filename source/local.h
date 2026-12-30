@@ -7,25 +7,9 @@
 #include <3ds.h>
 #include <stdbool.h>
 #include "audio.h"
+#include "localdb.h"
 #include <stdint.h>
 #include <stdio.h>
-
-#define LOCAL_MAX_TRACKS 2000
-
-typedef struct {
-    char path[256];
-    char title[128];
-    char artist[64];
-    char album[96];          // TALB (vacío si no tiene)
-    char album_artist[64];   // TPE2 (vacío si no tiene)
-    int track_no;            // TRCK (0 si no tiene)
-    uint32_t duration_ms;    // TLEN (0 si no tiene: se estima al reproducir)
-    uint32_t cover_off;      // posición de la imagen embebida (APIC) en el archivo
-    uint32_t cover_len;      // tamaño de la imagen (0 = sin carátula)
-    uint32_t file_size;
-    bool is_aac;             // .aac con tramas ADTS (descargas de SoundCloud en AAC)
-    bool is_flac;            // .flac: se decodifica en el hilo de lectura y se entrega como PCM
-} LocalTrack;
 
 // Metadatos que se escriben en una etiqueta ID3v2.3 nueva
 typedef struct {
@@ -44,17 +28,38 @@ typedef struct {
 #define LOCAL_MUSIC_HINT "sdmc:/music"
 // Donde se guardan las descargas de SoundCloud (forman el álbum "SoundCloud")
 #define LOCAL_SC_DIR     "sdmc:/music/SoundCloud"
-#define LOCAL_SC_ALBUM   "SoundCloud"
 // Descripción del marco TXXX con el ID de la pista en SoundCloud
 #define LOCAL_SC_ID_DESC "SOUNDCLOUD_ID"
 
-// Recorre las carpetas de música y llena `out` ordenado por álbum (SoundCloud primero,
-// sin álbum al final), número de pista y título. Devuelve cuántas pistas encontró.
-int local_scan(LocalTrack* out, int max);
+// ---- Búsqueda de canciones (localscan.c) ----
+// Pone la biblioteca al día. Tarda: va en un hilo, que publica listas cada vez más completas
+// (el índice guardado, los archivos que hay, las etiquetas). El avance queda en la SD.
+void local_scan(void);
+// Termina pronto, guardando lo avanzado
+void local_scan_abort(void);
+// Las carpetas cambiaron mientras busca: que las vuelva a recorrer
+void local_scan_again(void);
+// true si ese pedido llegó cuando ya terminaba: hay que buscar otra vez
+bool local_scan_unfinished(void);
 
-// Avance del escaneo en curso (se puede consultar desde otro hilo): canciones
-// encontradas y cuántas de ellas hubo que leer (las del índice no se leen)
+// Recoge la última lista publicada, ordenada por álbum (SoundCloud primero, sin álbum al
+// final), número de pista y título. Quien la recoge la libera con free. false si no hay.
+bool local_scan_take(LocalTrack** tracks, int* count);
+bool local_scan_ready(void);
+
+// Canciones cuyas etiquetas se leyeron desde la última lista (se reconocen por `path`)
+#define LOCAL_PATCH_MAX 64
+int local_scan_patches(LocalTrack* out, int max);
+
+// Lo que está en pantalla: sus etiquetas se leen primero. Rutas de la lista publicada.
+#define LOCAL_FOCUS_MAX 24
+void local_scan_focus(const char* const* paths, int n);
+
+// Avance (se puede consultar desde otro hilo): archivos encontrados y etiquetas leídas
 void local_scan_progress(int* found, int* read_new);
+int local_scan_pending(void);     // canciones con etiquetas por leer
+bool local_scan_finishing(void);      // buscando, y quedan pocas por leer
+int local_scan_left_out(void);    // canciones que no caben en LOCAL_MAX_TRACKS
 
 // Lee la imagen embebida de la pista (malloc; liberar con free). NULL si no tiene.
 uint8_t* local_read_cover(const LocalTrack* t, size_t* out_len);

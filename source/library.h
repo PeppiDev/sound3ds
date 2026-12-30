@@ -27,8 +27,8 @@
 #define LIB_PL_INDEX(id) (LIB_PL_BASE - (id))
 
 typedef struct {
-    char name[96];       // "Sin álbum" para las pistas sin etiqueta
-    char artist[64];     // artista del álbum, o "Varios artistas"
+    const char* name;    // "Sin álbum" para las pistas sin etiqueta (válido hasta cerrar la app)
+    const char* artist;  // artista del álbum, o "Varios artistas"
     int first, count;    // rango de sus pistas en el arreglo de pistas (contiguo)
     bool is_soundcloud;  // álbum de descargas de SoundCloud: carátula propia
     bool is_server;      // canciones sueltas descargadas del servidor propio: carátula propia
@@ -36,8 +36,8 @@ typedef struct {
     bool has_art;        // alguna pista trae carátula embebida
 } LibAlbum;
 
-// Agrupa las pistas (ya ordenadas por local_scan) y arranca la carga de carátulas.
-// Detiene y descarta la biblioteca anterior.
+// Agrupa las pistas (ya ordenadas) y arranca la carga de carátulas. Reemplaza la
+// biblioteca anterior; las carátulas ya cargadas que siguen sirviendo se conservan.
 void library_build(const LocalTrack* tracks, int count);
 
 // Detiene el hilo y libera las carátulas
@@ -54,6 +54,13 @@ void library_set_focus(int album);
 
 // Cambia cada vez que se reconstruye la biblioteca (para invalidar texturas)
 u32 library_generation(void);
+
+// Identifica la carátula del álbum: no cambia al rehacer la biblioteca si la imagen es la misma
+u32 library_cover_key(int album);
+
+// Se leyeron las etiquetas de una pista: si trae la primera carátula de su álbum, pasa a
+// ser la del álbum. true si cambió.
+bool library_track_updated(int track_idx, const LocalTrack* t);
 
 // Copia la carátula lista (128x128 RGB565 en mosaico) a dst. false si aún no está.
 bool library_copy_cover(int album, u16* dst);

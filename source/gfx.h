@@ -383,8 +383,6 @@ void gfx_set_bg_songs_count(int n);
 // Escaneo de la biblioteca en curso: canciones encontradas (-1 = no se está escaneando)
 void gfx_set_library_scanning(int found);
 
-// Olvida las texturas de carátula (tras reconstruir la biblioteca)
-void gfx_coverflow_reset(void);
 
 // Pantalla superior con el minijuego (energy 0..1: graves de la música)
 void gfx_render_game_top(const PlaybackViewModel* playback, const GameState* g, float energy);

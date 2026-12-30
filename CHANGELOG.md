@@ -1,5 +1,21 @@
 # Historial de cambios
 
+## [1.1.0] - 2026-12-30
+
+### Añadido
+- **Local muestra hasta 10.000 canciones** (antes 2.000). Si hay más, avisa cuántas quedaron fuera.
+- **Biblioteca preparada en el PC**: con la tarjeta SD en el computador, Sound3DS Share 1.4.0 puede leer la música y dejar la lista hecha, para que la consola no tenga que leer las canciones una por una.
+
+### Cambiado
+- **Local abre al instante** con la lista guardada, y busca las canciones nuevas o borradas mientras se usa.
+- **La primera vez ya no hay que esperar a que se lea todo**: las canciones aparecen por el nombre del archivo apenas se recorren las carpetas. Después se leen los datos, empezando por lo que está en pantalla. Mientras tanto, el álbum y el artista de cada carpeta se toman de una de sus canciones y se corrigen si no calzan.
+- Lo leído se guarda cada cierto rato: cerrar la app a medias ya no obliga a empezar de cero. Al actualizar desde la 1.0.0 se aprovecha lo que ya estaba leído.
+- La lista ocupa menos memoria y los favoritos se buscan más rápido.
+
+### Corregido
+- Al llegar al límite de canciones, las demás no aparecían y no había ningún aviso.
+- Un MP3 con la duración mal escrita en sus etiquetas podía mostrar una duración de semanas.
+
 ## [1.0.0] - 2026-12-25
 
 ### Añadido

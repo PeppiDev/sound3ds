@@ -64,7 +64,7 @@ The first time you open it, a short welcome lets you pick the language and theme
 ### Player (SoundCloud and Local)
 - **Top screen**: cover art, title, artist, time, equalizer and the small mascot.
 - **Search bar**: searches in SoundCloud; filters your songs in Local (empty = all).
-- **List**: SoundCloud results 50 at a time (account lists load more when you reach the end) and up to 2000 songs in Local, in pages of 5.
+- **List**: SoundCloud results 50 at a time (account lists load more when you reach the end) and up to 10,000 songs in Local, in pages of 5.
 - **Account tabs** (with your account connected): **Search · Likes · Playlists · Feed**, below the search bar. Tapping the active tab or the title reloads the list.
 - **Progress bar**: drag and release to seek.
 - **Transport**: shuffle, previous, play/pause, next and repeat (off → whole list → this song). Shuffle mixes the list you're playing from (an album, a playlist, your Likes…) without repeating songs until all of them have played.

@@ -152,7 +152,7 @@ static MenuViewModel s_menu;
 static MascotViewModel s_mascot;
 
 // Música local: todas las pistas escaneadas y la vista filtrada (índice de vista -> pista)
-static LocalTrack s_local_all[LOCAL_MAX_TRACKS];
+static LocalTrack* s_local_all = NULL;
 static int s_local_count = 0;
 static bool s_local_scanned = false;
 static bool s_local_dirty = false;        // hubo descargas: volver a escanear al entrar
@@ -194,30 +194,11 @@ static bool s_show_bg_album = false;   // el cover flow muestra LIB_BG (se pide 
 static int s_sheet_delete_item = -1;   // fila "Borrar la canción de la SD" en SHEET_ADD_TO (-1: no está)
 static char s_delete_path[256];        // canción que espera la confirmación para borrarse
 
-// Ruta -> índice en s_local_all (las playlists guardan rutas): tabla hash abierta
-#define PATH_HASH_SIZE 4096
-static int16_t s_path_hash[PATH_HASH_SIZE];
-
-static u32 path_hash(const char* p) {
-    u32 h = 2166136261u;
-    for (; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-    return h;
-}
-
-static void build_path_index(void) {
-    memset(s_path_hash, 0xFF, sizeof(s_path_hash));
-    for (int i = 0; i < s_local_count; i++) {
-        u32 h = path_hash(s_local_all[i].path) & (PATH_HASH_SIZE - 1);
-        while (s_path_hash[h] >= 0) h = (h + 1) & (PATH_HASH_SIZE - 1);
-        s_path_hash[h] = (int16_t)i;
-    }
-}
+// Ruta -> índice en s_local_all (las playlists guardan rutas)
+static TrackHash s_path_hash;
 
 static int find_local_track(const char* path) {
-    u32 h = path_hash(path) & (PATH_HASH_SIZE - 1);
-    for (int n = 0; n < PATH_HASH_SIZE && s_path_hash[h] >= 0; n++, h = (h + 1) & (PATH_HASH_SIZE - 1))
-        if (strcmp(s_local_all[s_path_hash[h]].path, path) == 0) return s_path_hash[h];
-    return -1;
+    return s_local_count > 0 ? localdb_hash_find(&s_path_hash, s_local_all, path, local_path_key(path)) : -1;
 }
 
 // Mensaje temporal en pantalla (errores de búsqueda o de stream)
@@ -362,7 +343,7 @@ static void local_fill_album_view(void) {
     int first = all ? 0 : (a ? a->first : 0), end = all ? s_local_count : (a ? a->first + a->count : 0);
     for (int i = first; i < end && n < LOCAL_MAX_TRACKS; i++) {
         const LocalTrack* t = &s_local_all[i];
-        if (!track_matches(t, s_local_filter) || (fav && !favorites_has(t->path)) || (bg && !track_bg_ready(t))) continue;
+        if (!track_matches(t, s_local_filter) || (fav && !favorites_has_track(t)) || (bg && !track_bg_ready(t))) continue;
         s_local_map[n] = i;
         if (i == s_local_playing && s_playing_src == SRC_LOCAL) v->selected_index = n;
         n++;
@@ -384,7 +365,7 @@ static void local_apply_filter(const char* filter) {
     for (int i = 0; i < s_local_count; i++) {
         if (!track_matches(&s_local_all[i], filter)) continue;
         all_n++;
-        fav_n += favorites_has(s_local_all[i].path);
+        fav_n += favorites_has_track(&s_local_all[i]);
         if (s_show_bg_album) bg_n += track_bg_ready(&s_local_all[i]);
     }
     gfx_set_all_songs_count(all_n);
@@ -456,23 +437,19 @@ static int local_playing_vis(void) {
     return -1;
 }
 
-// Escaneo de la biblioteca en segundo plano: el hilo llena s_scan_buf (con el índice
-// de la SD solo se leen las canciones nuevas) y el hilo principal lo aplica al terminar.
-// Un pedido mientras hay otro en curso se junta en uno más al final.
-static LocalTrack s_scan_buf[LOCAL_MAX_TRACKS];
+// Búsqueda de canciones en segundo plano (localscan.c): el hilo publica listas cada vez más
+// completas y aquí se reemplaza la que se ve, sin perder el lugar ni lo que suena.
 static Thread s_scan_thread = NULL;
 static volatile bool s_scan_done = false;
-static int s_scan_count = 0;
-static bool s_scan_again = false;
 static bool s_scan_announce = false;   // al terminar, avisar cuántas canciones hay
+static bool s_left_out_told = false;   // ya se avisó que hay canciones que no caben
+static u64 s_last_input_ms = 0;        // último botón o toque
 
 static void scan_worker(void* arg) {
     (void)arg;
-    s_scan_count = local_scan(s_scan_buf, LOCAL_MAX_TRACKS);
+    local_scan();
     s_scan_done = true;
 }
-
-static void local_rescan_apply(void);
 
 // Letra de la canción local que suena: pedirla al cambiar y mostrarla en Local
 static void lyrics_tick(void) {
@@ -548,73 +525,8 @@ static void lyrics_input(u32 kDown, u32 kHeld, touchPosition touch, float dt) {
     else if (!cpad_up && !s_show_game) gfx_lyrics_scroll(-cp.dy * dt, false);
 }
 
-// Pide escanear la SD (al abrir la app o tras descargar)
-static void local_rescan(void) {
-    s_local_dirty = false;
-    if (s_scan_thread) {
-        s_scan_again = true;
-        return;
-    }
-    s_scan_done = false;
-    s32 prio = 0x30;
-    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    // Menos prioridad que la interfaz y el audio: la música y las animaciones siguen fluidas
-    s_scan_thread = threadCreate(scan_worker, NULL, 64 * 1024, prio + 2 > 0x3F ? 0x3F : prio + 2, -2, false);
-    if (!s_scan_thread) {
-        scan_worker(NULL);
-        local_rescan_apply();
-    }
-}
-
-// Llamar en cada cuadro: aplica el escaneo terminado
-static void local_rescan_poll(void) {
-    if (!s_scan_thread || !s_scan_done) return;
-    threadJoin(s_scan_thread, U64_MAX);
-    threadFree(s_scan_thread);
-    s_scan_thread = NULL;
-    local_rescan_apply();
-    if (s_scan_again) {
-        s_scan_again = false;
-        local_rescan();
-    }
-}
-
-// Pasa el resultado del escaneo a la biblioteca conservando lo que suena
-static void local_rescan_apply(void) {
-    char playing_path[256] = "";
-    if (s_local_playing >= 0) snprintf(playing_path, sizeof(playing_path), "%s", s_local_all[s_local_playing].path);
-    library_exit();   // el hilo de carátulas no debe leer mientras se reescriben las pistas
-    s_local_count = s_scan_count;
-    memcpy(s_local_all, s_scan_buf, (size_t)s_scan_count * sizeof(LocalTrack));
-    library_build(s_local_all, s_local_count);
-    build_path_index();
-    gfx_coverflow_reset();
-    s_local_scanned = true;
-    s_local_dirty = false;
-
-    s_local_playing = -1;
-    s_local_queue_n = 0;
-    s_local_queue_pos = -1;
-    for (int i = 0; playing_path[0] && i < s_local_count; i++) {
-        if (strcmp(s_local_all[i].path, playing_path) != 0) continue;
-        s_local_playing = i;
-        // La cola vuelve a ser el álbum de la pista que suena
-        const LibAlbum* a = library_album(library_album_of_track(i));
-        for (int k = 0; a && k < a->count; k++) {
-            if (a->first + k == i) s_local_queue_pos = k;
-            s_local_queue[s_local_queue_n++] = a->first + k;
-        }
-        break;
-    }
-    local_apply_filter(s_local_filter);
-    gfx_set_library_scanning(-1);
-    if (s_scan_announce) {
-        s_scan_announce = false;
-        char msg[64];
-        snprintf(msg, sizeof(msg), L("%d canciones en %d álbumes"), s_local_count, library_album_count());
-        set_status(msg);
-    }
-}
+static void local_rescan(void);
+static void local_rescan_poll(void);
 
 static void enter_mode(AppMode mode) {
     // "Listas para segundo plano" es una visita: al salir de Local deja de mostrarse
@@ -751,7 +663,7 @@ static int local_queue_library(int track, bool only_fav) {
     int n = 0, pos = 0;
     for (int i = 0; i < s_local_count && n < LOCAL_MAX_TRACKS; i++) {
         if (!track_matches(&s_local_all[i], s_local_filter)) continue;
-        if (only_fav && !favorites_has(s_local_all[i].path) && i != track) continue;
+        if (only_fav && !favorites_has_track(&s_local_all[i]) && i != track) continue;
         if (i == track) pos = n;
         s_local_queue[n++] = i;
     }
@@ -801,6 +713,284 @@ static void show_local_track(int pos) {
             v->cursor = r;
             v->page = r / LIST_ROWS;
         }
+}
+
+// ---------------------------------------------------------------------------
+// Lista nueva de la búsqueda en segundo plano
+// ---------------------------------------------------------------------------
+
+static int cmp_int(const void* a, const void* b) {
+    return *(const int*)a - *(const int*)b;
+}
+
+// Lleva la cola a la lista nueva (remap: índice viejo -> nuevo, -1 si ya no está), con las
+// canciones que el aleatorio ya tocó. La lista vieja tenía old_count canciones.
+static void queue_remap(const int* remap, int old_count, int playing_album_count) {
+    int n = s_local_queue_n, playing = s_local_playing;
+    int* pos = (int*)malloc((size_t)(n + s_local_count + 1) * sizeof(int));   // posición vieja -> nueva
+    if (!pos) {
+        s_local_queue_n = 0;
+        s_local_queue_pos = -1;
+        shuffle_reset();
+        return;
+    }
+    bool ordered = !LIB_IS_PL(s_local_from_all);   // un álbum o Todas: siguen el orden de la lista
+    bool whole_album = s_local_from_all == 0 && n == playing_album_count;
+    bool whole_library = s_local_from_all == LIB_ALL && n == old_count;
+    static u8 played[LOCAL_MAX_TRACKS];
+
+    if (!ordered || playing < 0) {
+        int m = 0;
+        memset(played, 0, sizeof(played));
+        for (int i = 0; i < n; i++) {
+            int v = s_local_queue[i];
+            if (!IS_LOCAL_RADIO(v)) v = remap[v];
+            pos[i] = v == -1 ? -1 : m;
+            if (v == -1) continue;
+            played[m] = s_shuf_played[i];
+            s_local_queue[m++] = v;
+        }
+        s_local_queue_n = m;
+    } else {
+        // played e inverse van por canción mientras se ordena la cola
+        int* inverse = pos + n;
+        for (int i = 0; i < n; i++) pos[i] = remap[s_local_queue[i]];
+        memset(played, 0, sizeof(played));
+        for (int i = 0; i < n; i++) if (pos[i] >= 0) played[pos[i]] = s_shuf_played[i];
+        int m = 0;
+        if (whole_album || whole_library) {
+            const LibAlbum* a = whole_album ? library_album(library_album_of_track(playing)) : NULL;
+            int first = a ? a->first : 0, count = a ? a->count : s_local_count;
+            for (int k = 0; k < count; k++) s_local_queue[m++] = first + k;
+        } else {
+            for (int i = 0; i < n; i++) if (pos[i] >= 0) s_local_queue[m++] = pos[i];
+            qsort(s_local_queue, (size_t)m, sizeof(int), cmp_int);
+        }
+        s_local_queue_n = m;
+        for (int i = 0; i < s_local_count; i++) inverse[i] = -1;
+        for (int i = 0; i < m; i++) {
+            inverse[s_local_queue[i]] = i;
+            s_shuf_played[i] = played[s_local_queue[i]];
+        }
+        memcpy(played, s_shuf_played, (size_t)m);
+        memset(played + m, 0, sizeof(played) - (size_t)m);
+        for (int i = 0; i < n; i++) if (pos[i] >= 0) pos[i] = inverse[pos[i]];
+    }
+    memcpy(s_shuf_played, played, sizeof(played));
+
+    int h = 0;
+    for (int i = 0; i < s_shuf_hist_n; i++) {
+        int v = s_shuf_hist[i] < n ? pos[s_shuf_hist[i]] : -1;
+        if (v >= 0) s_shuf_hist[h++] = v;
+    }
+    s_shuf_hist_n = h;
+    s_local_queue_pos = s_local_queue_pos >= 0 && s_local_queue_pos < n ? pos[s_local_queue_pos] : -1;
+    if (s_gapless_pos >= 0) s_gapless_pos = s_gapless_pos < n ? pos[s_gapless_pos] : -1;
+    free(pos);
+}
+
+// Reemplaza la lista de Local (queda como dueño de `tracks`). Conserva el álbum y la canción
+// enfocados, la cola y lo que suena; las posiciones se buscan de nuevo por ruta.
+static void local_apply_list(LocalTrack* tracks, int count) {
+    SearchViewModel* v = &s_local_view;
+    LocalTrack* old = s_local_all;
+    int old_count = s_local_count;
+
+    // Dónde estaba el usuario
+    int focus = s_vis_count > 0 ? s_vis_albums[s_cf_index] : 0;
+    const char* focus_name = s_vis_count > 0 && focus >= 0 ? library_album(focus)->name : NULL;
+    int row = v->cursor, page_ahead = v->page - v->cursor / LIST_ROWS;
+    bool at_top = row == 0 && v->page == 0;
+    const char* row_path = NULL;
+    int row_radio = 0;
+    if (row >= 0 && row < v->total_results) {
+        if (IS_LOCAL_RADIO(s_local_map[row])) row_radio = s_local_map[row];
+        else row_path = old[s_local_map[row]].path;
+    }
+    int playing_album = s_local_playing >= 0 ? library_album_of_track(s_local_playing) : -1;
+    int playing_album_count = playing_album >= 0 ? library_album(playing_album)->count : 0;
+    u32 playing_cover = library_cover_key(playing_album);
+
+    s_local_all = tracks;
+    s_local_count = count;
+    library_build(s_local_all, s_local_count);
+    localdb_hash_build(&s_path_hash, s_local_all, s_local_count);
+
+    int* remap = (int*)malloc((size_t)(old_count + 1) * sizeof(int));
+    for (int i = 0; remap && i < old_count; i++)
+        remap[i] = localdb_hash_find(&s_path_hash, s_local_all, old[i].path, old[i].key);
+    if (remap && (s_local_playing < 0 || remap[s_local_playing] >= 0)) {
+        if (s_local_playing >= 0) s_local_playing = remap[s_local_playing];
+        queue_remap(remap, old_count, playing_album_count);
+    } else {   // la que sonaba ya no está
+        s_local_playing = -1;
+        s_local_queue_n = 0;
+        s_local_queue_pos = -1;
+        gapless_reset();
+        shuffle_reset();
+    }
+    free(remap);
+    free(old);
+    bool first = !s_local_scanned;
+    s_local_scanned = true;
+
+    local_apply_filter(s_local_filter);
+    if (!first && s_vis_count > 0) {
+        int want = focus;
+        if (focus_name) {   // un álbum: por nombre, o el de la canción enfocada
+            int t = row_path ? find_local_track(row_path) : -1;
+            want = t >= 0 ? library_album_of_track(t) : -1;
+            for (int al = 0; al < library_album_count(); al++)
+                if (strcasecmp(library_album(al)->name, focus_name) == 0) { want = al; break; }
+        }
+        float moving = s_cf_pos - (float)s_cf_index;
+        s_cf_index = 0;
+        for (int i = 0; i < s_vis_count; i++) if (s_vis_albums[i] == want) s_cf_index = i;
+        s_cf_pos = (float)s_cf_index + (fabsf(moving) < 1.0f ? moving : 0.0f);
+        local_fill_album_view();
+        int at = at_top ? 0 : -1;
+        int row_track = row_path ? find_local_track(row_path) : -1;
+        for (int r = 0; r < v->total_results && at < 0; r++)
+            if ((row_radio && s_local_map[r] == row_radio) || (row_track >= 0 && s_local_map[r] == row_track)) at = r;
+        if (at < 0) at = row < v->total_results ? row : v->total_results > 0 ? v->total_results - 1 : 0;
+        v->cursor = at;
+        v->page = at / LIST_ROWS + page_ahead;
+        int last = v->total_results > 0 ? (v->total_results - 1) / LIST_ROWS : 0;
+        if (v->page > last) v->page = last;
+        if (v->page < 0) v->page = 0;
+    }
+    if (s_vis_count > 0 && s_vis_albums[s_cf_index] >= 0) library_set_focus(s_vis_albums[s_cf_index]);
+
+    // La carátula de lo que suena, si recién ahora se conoce
+    if (s_playing_src == SRC_LOCAL && s_local_playing >= 0) {
+        int al = library_album_of_track(s_local_playing);
+        if (library_cover_key(al) != playing_cover) {
+            s_local_art_album = al;
+            s_local_art_gen = library_generation();
+        }
+    }
+    gfx_set_library_scanning(-1);
+}
+
+// Quita una canción de la lista sin esperar a la búsqueda
+static void local_remove_track(int idx) {
+    if (idx < 0 || idx >= s_local_count) return;
+    LocalTrack* t = (LocalTrack*)malloc((size_t)s_local_count * sizeof(LocalTrack));
+    if (!t) return;
+    memcpy(t, s_local_all, (size_t)idx * sizeof(LocalTrack));
+    memcpy(t + idx, s_local_all + idx + 1, (size_t)(s_local_count - idx - 1) * sizeof(LocalTrack));
+    local_apply_list(t, s_local_count - 1);
+}
+
+// Pide buscar canciones en la SD (al abrir la app o tras descargar)
+static void local_rescan(void) {
+    s_local_dirty = false;
+    if (s_scan_thread) {
+        local_scan_again();
+        return;
+    }
+    s_scan_done = false;
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    // Menos prioridad que la interfaz y el audio: la música y las animaciones siguen fluidas
+    s_scan_thread = threadCreate(scan_worker, NULL, 64 * 1024, prio + 2 > 0x3F ? 0x3F : prio + 2, -2, false);
+    if (!s_scan_thread) local_scan();   // sin hilo: espera, y la lista se recoge en el próximo cuadro
+}
+
+// Lo que el usuario tiene a la vista se lee primero
+static void local_send_focus(void) {
+    static u64 last = 0;
+    if (local_scan_pending() == 0 || osGetTime() - last < 120) return;
+    last = osGetTime();
+    const char* want[LOCAL_FOCUS_MAX];
+    int n = 0;
+    if (s_playing_src == SRC_LOCAL && s_local_playing >= 0) want[n++] = s_local_all[s_local_playing].path;
+    // La página que se ve, la siguiente y la anterior
+    const SearchViewModel* v = &s_local_view;
+    static const int pages[3] = { 0, 1, -1 };
+    for (int k = 0; k < 3; k++)
+        for (int r = 0; r < LIST_ROWS && n < LOCAL_FOCUS_MAX; r++) {
+            int i = (v->page + pages[k]) * LIST_ROWS + r;
+            if (i < 0 || i >= v->total_results || IS_LOCAL_RADIO(s_local_map[i])) continue;
+            const LocalTrack* t = &s_local_all[s_local_map[i]];
+            if (t->pending) want[n++] = t->path;
+        }
+    // Y una canción de cada álbum vecino, por su carátula
+    for (int d = 1; d <= 3; d++)
+        for (int side = -1; side <= 1; side += 2) {
+            int i = s_cf_index + d * side;
+            if (i < 0 || i >= s_vis_count || s_vis_albums[i] < 0 || n >= LOCAL_FOCUS_MAX) continue;
+            const LocalTrack* t = &s_local_all[library_album(s_vis_albums[i])->first];
+            if (t->pending) want[n++] = t->path;
+        }
+    local_scan_focus(want, n);
+}
+
+// Canciones recién leídas: se completan en su lugar, sin reordenar la lista
+static void local_apply_patches(void) {
+    LocalTrack got[16];
+    int n = local_scan_patches(got, 16);
+    for (int k = 0; k < n; k++) {
+        int i = localdb_hash_find(&s_path_hash, s_local_all, got[k].path, got[k].key);
+        if (i < 0) continue;
+        LocalTrack* t = &s_local_all[i];
+        const char *album = t->album, *album_artist = t->album_artist;   // con ellos está agrupada
+        *t = got[k];
+        t->album = album;
+        t->album_artist = album_artist;
+        bool art = library_track_updated(i, t);
+        if (s_playing_src != SRC_LOCAL || s_local_playing < 0) continue;
+        if (i == s_local_playing) {
+            snprintf(s_playback.title, sizeof(s_playback.title), "%s", t->title);
+            snprintf(s_playback.artist, sizeof(s_playback.artist), "%s", t->artist);
+            if (t->duration_ms) s_playback.duration_ms = t->duration_ms;
+        }
+        if (art && library_album_of_track(i) == library_album_of_track(s_local_playing)) {
+            s_local_art_album = library_album_of_track(i);
+            s_local_art_gen = library_generation();
+        }
+    }
+}
+
+// Llamar en cada cuadro
+static void local_rescan_poll(void) {
+    if (s_local_scanned) {
+        local_apply_patches();
+        local_send_focus();
+    }
+    // La lista nueva espera a que el usuario suelte los botones y cierre los diálogos, que
+    // guardan posiciones de la actual
+    bool busy = s_dialog_open || s_sheet_open || (s_mode == MODE_LOCAL && osGetTime() - s_last_input_ms < 1500);
+    if (local_scan_ready() && (!s_local_scanned || !busy)) {
+        LocalTrack* t = NULL;
+        int n = 0;
+        if (local_scan_take(&t, &n)) local_apply_list(t, n);
+    }
+    int out = local_scan_left_out();
+    if (out > 0 && !s_left_out_told && s_local_scanned && s_mode == MODE_LOCAL) {
+        s_left_out_told = true;
+        char msg[96];
+        snprintf(msg, sizeof(msg), L("Local muestra hasta %d canciones: quedaron %d fuera"), LOCAL_MAX_TRACKS, out);
+        set_status(msg);
+    }
+    if (!s_scan_done || local_scan_ready()) return;
+    s_scan_done = false;
+    if (s_scan_thread) {
+        local_scan_abort();   // guarda lo leído hasta ahora
+        threadJoin(s_scan_thread, U64_MAX);
+        threadFree(s_scan_thread);
+        s_scan_thread = NULL;
+    }
+    if (local_scan_unfinished()) {
+        local_rescan();
+        return;
+    }
+    if (s_scan_announce) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), L("%d canciones en %d álbumes"), s_local_count, library_album_count());
+        set_status(msg);
+    }
+    s_scan_announce = false;
 }
 
 static void play_local(int pos) {
@@ -2314,7 +2504,7 @@ static void open_bg_music_sheet(void) {
                                          "Borrar las que ya no están en Local (%d)" };
     static const BgDelete what[3] = { BGDEL_ORPHANS, BGDEL_NOT_IN_LIST, BGDEL_ALL };
     for (int k = 0; k < 3; k++) {
-        if (what[k] == BGDEL_ORPHANS && (!s_local_scanned || s_local_count == 0)) continue;
+        if (what[k] == BGDEL_ORPHANS && (s_scan_thread || local_scan_left_out() > 0 || s_local_count == 0)) continue;
         int c = bg_select(what[k], NULL);
         if (c == 0 || (what[k] == BGDEL_NOT_IN_LIST && c == n)) continue;
         s_bgmusic_opts[s_sheet.count] = what[k];
@@ -2546,6 +2736,7 @@ static void delete_track_confirmed(void) {
     if (bg_key && bgstore_has(bg_key)) bgstore_remove(bg_key);
     if (favorites_has(s_delete_path)) favorites_toggle(s_delete_path);
     for (int p = 0; p < playlists_count(); p++) playlists_remove(p, s_delete_path);
+    local_remove_track(find_local_track(s_delete_path));   // desaparece ya; la búsqueda confirma después
     s_delete_path[0] = 0;
     set_status("Canción borrada");
     local_rescan();
@@ -3118,6 +3309,58 @@ static void autotest_step(void) {
         } else if (stage == 2 && now - t_stage > 3000) {
             enter_mode(MODE_SOUNDCLOUD);
             stage = 99;
+        }
+        return;
+    }
+    // "cola|0/1" (en orden / aleatorio): toca Todas en Local y avanza una canción cada 1,3 s
+    // mientras la biblioteca se lee y se reordena; anota si la cola o lo que suena cambian solos
+    if (strcmp(query, "cola") == 0) {
+        static char last[LOCAL_PATH_MAX];
+        static u32 hist[64];
+        static int steps, bad, dup, sets;
+        static const LocalTrack* list;
+        if (stage == 1 && now - t0 > 1500 && s_local_scanned && s_local_count > 40) {
+            s_dialog_open = false;
+            enter_mode(MODE_LOCAL);
+            s_cf_index = 0;
+            local_fill_album_view();
+            g_settings.shuffle = pick != 0;
+            play_track(SRC_LOCAL, 40);
+            if (s_local_playing < 0) return;
+            list = s_local_all;
+            snprintf(last, sizeof(last), "%s", s_local_all[s_local_playing].path);
+            hist[steps++] = s_local_all[s_local_playing].key;
+            dlog("autotest cola: %d canciones, posicion %d", s_local_queue_n, s_local_queue_pos);
+            t_stage = now;
+            stage = 2;
+        } else if (stage == 2) {
+            if (s_local_all != list) {
+                list = s_local_all;
+                sets++;
+                u8* seen = (u8*)calloc(LOCAL_MAX_TRACKS, 1);
+                int wrong = 0, played = 0, sorted = 1;
+                for (int i = 0; seen && i < s_local_queue_n; i++) {
+                    int v = s_local_queue[i];
+                    if (v < 0 || v >= s_local_count || seen[v]++) wrong++;
+                    if (i && s_local_queue[i - 1] > v) sorted = 0;
+                    played += s_shuf_played[i];
+                }
+                free(seen);
+                dlog("autotest cola: lista %d, %d en la cola, malas=%d en_orden=%d tocadas=%d de %d", sets,
+                     s_local_queue_n, wrong, sorted, played, steps);
+            }
+            bool ok = s_local_playing >= 0 && s_local_queue[s_local_queue_pos] == s_local_playing &&
+                      strcmp(last, s_local_all[s_local_playing].path) == 0;
+            if (!ok && bad++ < 5) dlog("autotest cola: MAL suena=%d posicion=%d, era %s", s_local_playing, s_local_queue_pos, last);
+            if (now - t_stage > 1300 && steps < 64) {
+                t_stage = now;
+                play_relative(1);
+                u32 key = s_local_playing >= 0 ? s_local_all[s_local_playing].key : 0;
+                for (int i = 0; i < steps; i++) dup += hist[i] == key;
+                hist[steps++] = key;
+                if (s_local_playing >= 0) snprintf(last, sizeof(last), "%s", s_local_all[s_local_playing].path);
+                if (steps % 8 == 0) dlog("autotest cola: pasos=%d repetidas=%d malas=%d listas=%d", steps, dup, bad, sets);
+            }
         }
         return;
     }
@@ -4174,7 +4417,6 @@ int main(int argc, char* argv[]) {
     headset_init();
     favorites_init();
     playlists_init();
-    build_path_index();
     srand((unsigned)osGetTime());
     game_init(&s_game);
     rhythm_init(&s_rhythm);
@@ -4270,6 +4512,7 @@ int main(int argc, char* argv[]) {
         hidScanInput();
         u32 kDown = hidKeysDown();
         u32 kHeld = hidKeysHeld();
+        if (kHeld) s_last_input_ms = osGetTime();
         const u32 pressed = kDown;
         touchPosition touch;
         hidTouchRead(&touch);

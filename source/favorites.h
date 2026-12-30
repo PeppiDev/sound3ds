@@ -7,11 +7,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "localdb.h"
 
 #define FAVORITES_PATH "sdmc:/3ds/sound3ds/favorites.txt"
 
 void favorites_init(void);
 bool favorites_has(const char* path);
+bool favorites_has_track(const LocalTrack* t);   // más rápido: para recorrer toda la lista
 // Marca o desmarca; devuelve el estado nuevo y guarda el archivo
 bool favorites_toggle(const char* path);
 int favorites_count(void);

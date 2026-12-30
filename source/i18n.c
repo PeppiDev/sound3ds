@@ -198,6 +198,7 @@ static const char* const s_pairs[][2] = {
     {"Busca y escucha en streaming", "Search and stream"},
     {"MP3 en sdmc:/music", "MP3s in sdmc:/music"},
     // Avisos
+    {"Local muestra hasta %d canciones: quedaron %d fuera", "Local shows up to %d songs: %d were left out"},
     {"%d canciones en %d álbumes", "%d songs in %d albums"},
     {"No se pudo iniciar la pista", "Couldn't start the track"},
     {"Buscar en SoundCloud", "Search SoundCloud"},

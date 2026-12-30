@@ -2029,9 +2029,8 @@ void gfx_render_sheet_bottom(const SheetViewModel* sh, bool touch_down, int touc
 static struct {
     C3D_Tex tex;
     bool init;
-    int album;      // índice en la biblioteca
+    u32 key;        // library_cover_key: 0 = libre
     int vis;        // posición en el cover flow cuando se usó (para elegir cuál reemplazar)
-    u32 gen;
     bool loaded;
 } s_cf[CF_SLOTS];
 
@@ -2062,21 +2061,17 @@ void gfx_set_library_scanning(int found) {
     s_lib_scanning = found;
 }
 
-void gfx_coverflow_reset(void) {
-    for (int i = 0; i < CF_SLOTS; i++) s_cf[i].album = -1;
-}
-
 // Textura del álbum (asigna una ranura libre o la del álbum más lejano). NULL si aún
 // no hay carátula: se dibuja un marcador mientras el hilo la prepara.
 static C3D_Tex* cf_texture(int album, int vis, float center, int* uploads) {
-    u32 gen = library_generation();
+    u32 key = library_cover_key(album);
     int slot = -1;
     for (int i = 0; i < CF_SLOTS; i++)
-        if (s_cf[i].init && s_cf[i].album == album && s_cf[i].gen == gen) { slot = i; break; }
+        if (s_cf[i].init && s_cf[i].key == key) { slot = i; break; }
     if (slot < 0) {
         float far_d = -1;
         for (int i = 0; i < CF_SLOTS; i++) {
-            float d = (!s_cf[i].init || s_cf[i].album < 0 || s_cf[i].gen != gen) ? 1e9f : fabsf(s_cf[i].vis - center);
+            float d = !s_cf[i].init ? 1e9f : fabsf(s_cf[i].vis - center);
             if (d > far_d) { far_d = d; slot = i; }
         }
         if (!s_cf[slot].init) {
@@ -2084,8 +2079,7 @@ static C3D_Tex* cf_texture(int album, int vis, float center, int* uploads) {
             C3D_TexSetFilter(&s_cf[slot].tex, GPU_LINEAR, GPU_LINEAR);
             s_cf[slot].init = true;
         }
-        s_cf[slot].album = album;
-        s_cf[slot].gen = gen;
+        s_cf[slot].key = key;
         s_cf[slot].loaded = false;
     }
     s_cf[slot].vis = vis;
