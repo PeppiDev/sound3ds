@@ -5014,5 +5014,6 @@ int main(int argc, char* argv[]) {
     dlog("salida: gfx");
     gfx_exit();
     dlog("salida: fin");
+    dlog_exit();
     return 0;
 }
