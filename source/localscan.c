@@ -9,6 +9,7 @@
 #include "tags.h"
 #include "debuglog.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -194,6 +195,25 @@ static bool worth_saving(void) {
     return n >= SAVE_MIN_PENDING;
 }
 
+// Cada línea del registro cuesta ~50 ms de SD en la consola: se juntan y se escriben de una vez
+static char s_note[640];
+
+static void note_flush(void) {
+    if (s_note[0]) dlog("%s", s_note);
+    s_note[0] = '\0';
+}
+
+static void note(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void note(const char* fmt, ...) {
+    size_t n = strlen(s_note);
+    if (n > sizeof(s_note) - 200) { note_flush(); n = 0; }
+    if (n) s_note[n++] = '\n';
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_note + n, sizeof(s_note) - n, fmt, ap);
+    va_end(ap);
+}
+
 static void publish(bool show, bool save) {
     u64 t0 = osGetTime();
     const LocalTrack** order = localdb_sort(s_list.t, s_list.count);
@@ -219,8 +239,9 @@ static void publish(bool show, bool save) {
         if (localdb_save(INDEX_PATH, order, s_list.count)) s_unsaved = false;
     }
     free(order);
-    if (save) dlog("biblioteca: lista de %d (%d sin leer), ordenar %lu ms, guardar %lu ms, textos %lu KB", s_list.count, s_pending,
+    if (save) note("biblioteca: lista de %d (%d sin leer), ordenar %lu ms, guardar %lu ms, textos %lu KB", s_list.count, s_pending,
          (unsigned long)(t1 - t0), (unsigned long)(osGetTime() - t1), (unsigned long)(localdb_text_bytes() / 1024));
+    if (s_pending) note_flush();   // queda lectura por delante: que conste ya
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +563,7 @@ static void read_pending(void) {
     s_pending = 0;
     for (int i = 0; i < s_list.count; i++) s_pending += s_list.t[i].pending;
     if (s_pending == 0) return;
+    note_flush();
     Todo d;
     if (!todo_build(&d)) {
         todo_free(&d);
@@ -590,7 +612,7 @@ void local_scan(void) {
         if (localdb_load(INDEX_PATH, &s_list, &old)) {
             first = false;
             for (int i = 0; i < s_list.count; i++) s_pending += s_list.t[i].pending;
-            dlog("biblioteca: indice con %d canciones en %lu ms", s_list.count, (unsigned long)(osGetTime() - t0));
+            note("biblioteca: indice con %d canciones en %lu ms", s_list.count, (unsigned long)(osGetTime() - t0));
             publish(true, false);
             s_unsaved = old;
         }
@@ -601,7 +623,7 @@ void local_scan(void) {
             s_again = false;
             u64 t1 = osGetTime();
             if (!walk_all()) break;
-            dlog("biblioteca: carpetas recorridas en %lu ms, %d canciones, %d fuera", (unsigned long)(osGetTime() - t1),
+            note("biblioteca: carpetas recorridas en %lu ms, %d canciones, %d fuera", (unsigned long)(osGetTime() - t1),
                  s_list.count, s_left_out);
             if (s_dirty || first) publish(true, worth_saving());
             first = false;
@@ -612,6 +634,7 @@ void local_scan(void) {
     if (first && !s_abort) publish(true, false);   // sin acceso a la SD: lista vacía
     s_running = false;
     if (s_dirty || s_unsaved) publish(!s_abort, true);
-    dlog("biblioteca: %d canciones, %d leidas, %d pendientes, %lu ms", s_list.count, s_read, s_pending,
+    note("biblioteca: %d canciones, %d leidas, %d pendientes, %lu ms", s_list.count, s_read, s_pending,
          (unsigned long)(osGetTime() - t0));
+    note_flush();
 }

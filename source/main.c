@@ -960,8 +960,10 @@ static void local_rescan_poll(void) {
         local_send_focus();
     }
     // La lista nueva espera a que el usuario suelte los botones y cierre los diálogos, que
-    // guardan posiciones de la actual
-    bool busy = s_dialog_open || s_sheet_open || (s_mode == MODE_LOCAL && osGetTime() - s_last_input_ms < 1500);
+    // guardan posiciones de la actual. La definitiva entra en la primera pausa corta: esperar más
+    // dejaba los álbumes supuestos mientras no parara de moverse (10 s en la 2DS)
+    u32 quiet = s_scan_done ? 400 : 1500;
+    bool busy = s_dialog_open || s_sheet_open || (s_mode == MODE_LOCAL && osGetTime() - s_last_input_ms < quiet);
     if (local_scan_ready() && (!s_local_scanned || !busy)) {
         LocalTrack* t = NULL;
         int n = 0;

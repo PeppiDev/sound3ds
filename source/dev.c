@@ -138,9 +138,8 @@ static void add_summary(void) {
     struct mallinfo mi = mallinfo();
     add("===== resumen =====\nprueba %s, compilada %s %s\nmodelo %s, kernel %08lX\n", dev_name(), __DATE__, __TIME__,
         isnew ? "New" : "Old", (unsigned long)osGetKernelVersion());
-    add("heap usado %d KB, libre %d KB; linear libre %lu KB; app libre %lu KB\n", (int)(mi.uordblks / 1024),
-        (int)(mi.fordblks / 1024), (unsigned long)(linearSpaceFree() / 1024),
-        (unsigned long)(osGetMemRegionFree(MEMREGION_APPLICATION) / 1024));
+    add("heap usado %d de %lu KB; linear libre %lu KB\n", (int)(mi.uordblks / 1024),
+        (unsigned long)(envGetHeapSize() / 1024), (unsigned long)(linearSpaceFree() / 1024));
     FS_ArchiveResource r;
     if (R_SUCCEEDED(FSUSER_GetSdmcArchiveResource(&r)))
         add("sd: cluster %lu, libres %llu de %llu MB\n", (unsigned long)r.clusterSize,
