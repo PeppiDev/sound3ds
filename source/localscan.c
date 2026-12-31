@@ -600,7 +600,13 @@ static void read_pending(void) {
     todo_free(&d);
 }
 
-void local_scan(void) {
+// El recorrido espera a que la lista guardada esté a la vista: al abrir la app compite por la
+// SD con el resto del arranque y la demoraba (medido en la 2DS)
+static void wait_taken(void) {
+    for (int i = 0; i < 200 && s_pub_ready && !s_abort; i++) svcSleepThread(10 * 1000000LL);
+}
+
+void local_scan(bool in_thread) {
     u64 t0 = osGetTime();
     s_running = true;
     s_read = 0;
@@ -615,6 +621,7 @@ void local_scan(void) {
             note("biblioteca: indice con %d canciones en %lu ms", s_list.count, (unsigned long)(osGetTime() - t0));
             publish(true, false);
             s_unsaved = old;
+            if (in_thread) wait_taken();
         }
         localdb_hash_build(&s_hash, s_list.t, s_list.count);
     }

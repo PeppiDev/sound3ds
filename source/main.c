@@ -448,7 +448,7 @@ static u64 s_last_input_ms = 0;        // último botón o toque
 
 static void scan_worker(void* arg) {
     (void)arg;
-    local_scan();
+    local_scan(true);
     s_scan_done = true;
 }
 
@@ -895,7 +895,7 @@ static void local_rescan(void) {
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     // Menos prioridad que la interfaz y el audio: la música y las animaciones siguen fluidas
     s_scan_thread = threadCreate(scan_worker, NULL, 64 * 1024, prio + 2 > 0x3F ? 0x3F : prio + 2, -2, false);
-    if (!s_scan_thread) local_scan();   // sin hilo: espera, y la lista se recoge en el próximo cuadro
+    if (!s_scan_thread) local_scan(false);   // sin hilo: espera, y la lista se recoge en el próximo cuadro
 }
 
 // Lo que el usuario tiene a la vista se lee primero
@@ -4413,7 +4413,10 @@ int main(int argc, char* argv[]) {
     dlog_init();
     dlog("inicio");
     settings_load();
-    if (!gfx_init()) return 1;
+    if (!gfx_init()) {
+        dlog_exit();
+        return 1;
+    }
     theme_init();
     ui_init();
     fft_init();

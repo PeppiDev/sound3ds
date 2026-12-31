@@ -8,6 +8,7 @@
 
 #define DLOG_PATH  "sdmc:/3ds/sound3ds/debug.log"
 #define BUF_SZ     4096
+#define QUIET_MS   1200   // al abrir no se escribe nada: compite por la SD con lo que se está cargando
 #define STARTUP_MS 3000   // hasta aquí escribe el hilo: cada línea cuesta ~50 ms de SD y retrasaba el arranque
 
 static LightLock s_lock = 1;    // el texto pendiente (1 = libre)
@@ -37,6 +38,8 @@ static void flush(void) {
 
 static void writer(void* arg) {
     (void)arg;
+    while (!s_stop && osGetTime() - s_start < QUIET_MS && s_len < BUF_SZ / 2)
+        LightEvent_WaitTimeout(&s_wake, 100 * 1000000LL);
     while (!s_stop && osGetTime() - s_start < STARTUP_MS) {
         LightEvent_WaitTimeout(&s_wake, 250 * 1000000LL);
         flush();

@@ -34,7 +34,7 @@ typedef struct {
 // ---- Búsqueda de canciones (localscan.c) ----
 // Pone la biblioteca al día. Tarda: va en un hilo, que publica listas cada vez más completas
 // (el índice guardado, los archivos que hay, las etiquetas). El avance queda en la SD.
-void local_scan(void);
+void local_scan(bool in_thread);
 // Termina pronto, guardando lo avanzado
 void local_scan_abort(void);
 // Las carpetas cambiaron mientras busca: que las vuelva a recorrer
